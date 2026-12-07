@@ -1,0 +1,7 @@
+{
+  "name": "Bivrotha.Runtime",
+  "rootNamespace": "Bivrotha.Unity",
+  "references": [],
+  "autoReferenced": true,
+  "noEngineReferences": false
+}
