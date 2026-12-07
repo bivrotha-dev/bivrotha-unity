@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- CI-only: compiles the whole runtime (core + Unity adapter) against Unity's reference assemblies, no Unity install needed. -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <Nullable>enable</Nullable>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../Runtime/**/*.cs" />
+    <PackageReference Include="UnityEngine.Modules" Version="2022.3.*" PrivateAssets="all" />
+  </ItemGroup>
+</Project>
