@@ -16,7 +16,10 @@ public class MobileConformanceTests
         return File.Exists(mirror) ? mirror : Path.Combine(root, "../react-native/mobile-conformance.json");
     }
 
-    static readonly JsonElement Cases = JsonDocument.Parse(File.ReadAllText(FixturePath())).RootElement.GetProperty("cases");
+    static string Here([System.Runtime.CompilerServices.CallerFilePath] string here = "") => Path.GetDirectoryName(here)!;
+
+    static readonly JsonElement Root = JsonDocument.Parse(File.ReadAllText(FixturePath())).RootElement;
+    static readonly JsonElement Cases = Root.GetProperty("cases");
 
     public static IEnumerable<object[]> Names() => Cases.EnumerateArray().Select(c => new object[] { c.GetProperty("name").GetString()! });
 
@@ -35,9 +38,10 @@ public class MobileConformanceTests
         public Task<int> PostAsync(string url, string body)
         {
             if (Net == "offline") throw new Exception("offline");
+            if (Net == "503") return Task.FromResult(503); // only accepted batches are recorded
             var b = JsonDocument.Parse(body).RootElement;
             Sent.Add((url, b.GetProperty("events").EnumerateArray().Select(e => e.GetProperty("eventName").GetString()!).ToArray(), b));
-            return Task.FromResult(Net == "503" ? 503 : 200);
+            return Task.FromResult(200);
         }
     }
 
@@ -56,7 +60,10 @@ public class MobileConformanceTests
             var state = st.TryGetProperty("state", out var v) ? v.GetString() : null;
             switch (st.GetProperty("do").GetString())
             {
-                case "track": await cl.TrackAsync(st.GetProperty("name").GetString()!); break;
+                case "track":
+                    var times = st.TryGetProperty("times", out var n) ? n.GetInt32() : 1;
+                    for (var i = 0; i < times; i++) await cl.TrackAsync(st.GetProperty("name").GetString()!);
+                    break;
                 case "flush": await cl.FlushAsync(); break;
                 case "consent": await cl.SetConsentAsync(state == "granted" ? ConsentStatus.Granted : ConsentStatus.Denied); break;
                 case "net": edge.Net = state!; break;
@@ -65,8 +72,18 @@ public class MobileConformanceTests
             }
         }
         var want = c.GetProperty("expect");
-        Assert.Equal(want.GetProperty("sent").EnumerateArray().Select(b => string.Join(",", b.EnumerateArray().Select(x => x.GetString()))),
-                     edge.Sent.Select(x => string.Join(",", x.Names)));
+        if (want.TryGetProperty("sent", out var sentW))
+            Assert.Equal(sentW.EnumerateArray().Select(b => string.Join(",", b.EnumerateArray().Select(x => x.GetString()))),
+                         edge.Sent.Select(x => string.Join(",", x.Names)));
+        if (want.TryGetProperty("sentCounts", out var counts))
+            Assert.Equal(counts.EnumerateArray().Select(x => x.GetInt32()), edge.Sent.Select(x => x.Names.Length));
+        var inv = Root.GetProperty("invariants");
+        foreach (var ev in edge.Sent.SelectMany(x => x.Body.GetProperty("events").EnumerateArray()))
+        {
+            Assert.Matches(inv.GetProperty("eventId").GetString()!, ev.GetProperty("eventId").GetString());
+            Assert.Contains(inv.GetProperty("purpose").GetString(), ev.GetProperty("purposes").EnumerateArray().Select(p => p.GetString()));
+            Assert.Equal(inv.GetProperty("schemaVersion").GetInt32(), ev.GetProperty("schemaVersion").GetInt32());
+        }
         if (want.TryGetProperty("path", out var p)) Assert.Equal("https://e" + p.GetString(), edge.Sent[0].Url);
         if (want.TryGetProperty("storageEmpty", out var se) && se.GetBoolean()) Assert.Empty(s.M);
         if (want.TryGetProperty("queueEmpty", out var qe) && qe.GetBoolean()) Assert.True(string.IsNullOrEmpty(s.Get("bvr_q")));
@@ -87,6 +104,44 @@ public class MobileConformanceTests
         Assert.Equal("a\"\n", ev[1].GetProperty("attributes").GetProperty("s").GetString());
         Assert.Equal(1.5, ev[1].GetProperty("attributes").GetProperty("n").GetDouble());
         Assert.Equal("bivrotha-unity", ev[1].GetProperty("provenance").GetProperty("sdk").GetString());
+    }
+
+    [Fact]
+    public async Task SessionsSplitOnLongBackgroundAndCarryScenes()
+    {
+        var edge = new Edge();
+        var cl = Make(new Mem(), edge);
+        await cl.SetConsentAsync(ConsentStatus.Granted);
+        var t = DateTimeOffset.Parse("2026-01-01T00:00:00Z");
+        var st = new SessionTracker(cl, () => t);
+        await st.Start();
+        var first = st.SessionId;
+        await st.SceneLoaded("Menu", "single");
+        t = t.AddSeconds(10); await st.Pause();
+        t = t.AddMinutes(5); await st.Resume();   // short break: same session
+        Assert.Equal(first, st.SessionId);
+        t = t.AddSeconds(5); await st.Pause();
+        t = t.AddMinutes(31); await st.Resume();  // long break: new session
+        Assert.NotEqual(first, st.SessionId);
+        t = t.AddSeconds(2); await st.Quit();
+        await cl.FlushAsync();
+        var evs = edge.Sent.SelectMany(x => x.Body.GetProperty("events").EnumerateArray()).ToList();
+        Assert.Equal(new[] { "session_start", "scene_loaded", "session_end", "session_start", "session_end" },
+                     evs.Select(e => e.GetProperty("eventName").GetString()));
+        Assert.Equal(first, evs[1].GetProperty("attributes").GetProperty("session_id").GetString());
+        Assert.Equal(15.0, evs[2].GetProperty("attributes").GetProperty("duration_s").GetDouble());
+        Assert.False(evs[3].GetProperty("attributes").GetProperty("cold").GetBoolean());
+        Assert.Equal(2.0, evs[4].GetProperty("attributes").GetProperty("duration_s").GetDouble());
+        Assert.Null(st.SessionId);
+    }
+
+    [Fact]
+    public void PrivacyManifestDeclaresNoTracking()
+    {
+        var p = Path.Combine(Here(), "../Runtime/Plugins/iOS/PrivacyInfo.xcprivacy");
+        var text = File.ReadAllText(p);
+        Assert.Matches(@"<key>NSPrivacyTracking</key>\s*<false/>", text);
+        Assert.Contains("NSPrivacyCollectedDataTypeProductInteraction", text);
     }
 
     [Fact]

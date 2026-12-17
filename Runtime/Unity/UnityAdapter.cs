@@ -4,6 +4,7 @@ using System.Text;
 using System.Threading.Tasks;
 using UnityEngine;
 using UnityEngine.Networking;
+using UnityEngine.SceneManagement;
 
 namespace Bivrotha.Unity
 {
@@ -31,15 +32,21 @@ namespace Bivrotha.Unity
     }
 
     /// <summary>
-    /// Drop on a GameObject in your first scene. Persists to Application.persistentDataPath/bivrotha
-    /// and flushes when the app is paused or quits. Feed your consent dialog result to SetConsent.
+    /// Drop on a GameObject in your first scene. Persists to Application.persistentDataPath/bivrotha,
+    /// emits session_start/session_end and scene_loaded, and flushes when the app is paused or quits.
+    /// Feed your consent dialog result to SetConsent.
     /// </summary>
     public sealed class BivrothaBehaviour : MonoBehaviour
     {
         [SerializeField] string propertyKey = "";
         [SerializeField] string endpoint = "https://edge.bivrotha.com";
 
+        [SerializeField] bool trackSessions = true;
+        [SerializeField] bool trackScenes = true;
+        [SerializeField] int sessionTimeoutMinutes = 30;
+
         public static BivrothaClient? Client { get; private set; }
+        public static SessionTracker? Session { get; private set; }
 
         void Awake()
         {
@@ -53,10 +60,27 @@ namespace Bivrotha.Unity
                 Transport = new UnityWebRequestTransport(),
                 Locale = Application.systemLanguage.ToString(),
             });
+            Session = new SessionTracker(Client) { Timeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes) };
+            if (trackSessions) _ = Session.Start();
+            if (trackScenes) SceneManager.sceneLoaded += OnSceneLoaded;
         }
 
-        void OnApplicationPause(bool paused) { if (paused) _ = Client?.FlushAsync(); }
-        void OnApplicationQuit() => _ = Client?.FlushAsync();
+        void OnDestroy() { if (trackScenes) SceneManager.sceneLoaded -= OnSceneLoaded; }
+
+        void OnSceneLoaded(Scene scene, LoadSceneMode mode) => _ = Session?.SceneLoaded(scene.name, mode.ToString().ToLowerInvariant());
+
+        void OnApplicationPause(bool paused)
+        {
+            if (Session == null) return;
+            if (!trackSessions) { if (paused) _ = Client?.FlushAsync(); return; }
+            _ = paused ? Session.Pause() : Session.Resume();
+        }
+
+        void OnApplicationQuit()
+        {
+            if (trackSessions && Session != null) _ = Session.Quit();
+            else _ = Client?.FlushAsync();
+        }
 
         public static Task SetConsent(ConsentStatus s) => Client?.SetConsentAsync(s) ?? Task.CompletedTask;
         public static Task Track(string name, IDictionary<string, object?>? attrs = null) => Client?.TrackAsync(name, attrs) ?? Task.CompletedTask;

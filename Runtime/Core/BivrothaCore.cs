@@ -63,7 +63,7 @@ namespace Bivrotha.Unity
     /// </summary>
     public sealed class BivrothaClient
     {
-        public const string SdkVersion = "0.1.0";
+        public const string SdkVersion = "0.2.0";
         const string QKey = "bvr_q", AKey = "bvr_aid";
 
         readonly BivrothaOptions o;
@@ -179,7 +179,11 @@ namespace Bivrotha.Unity
             {
                 ["eventId"] = Uuid.V7(now), ["eventName"] = name, ["schemaVersion"] = 1,
                 ["occurredAt"] = now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
-                ["subject"] = subject, ["context"] = context,
+                ["subject"] = subject,
+                // the edge rejects events without a purpose; events only leave after analytics consent
+                ["purposes"] = new[] { "PURPOSE_ANALYTICS" },
+                // context is a closed proto message on the edge: unknown keys reject the whole event
+                ["context"] = context,
                 ["attributes"] = attrs ?? new Dictionary<string, object?>(),
                 ["provenance"] = new Dictionary<string, object?> { ["sdk"] = "bivrotha-unity", ["sdkVersion"] = SdkVersion },
             });
