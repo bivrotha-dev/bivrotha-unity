@@ -47,7 +47,7 @@ namespace Bivrotha.Unity
     public sealed class BivrothaOptions
     {
         public string PropertyKey = "";
-        public string Endpoint = "https://edge.bivrotha.net";
+        public string Endpoint = "https://edge.bivrotha.com";
         public IStorage Storage = null!;
         public ITransport Transport = null!;
         public int BatchSize = 20;

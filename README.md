@@ -7,7 +7,7 @@ Consent-first Bivrotha analytics client for Unity games, with an offline disk qu
 In Unity, open Window > Package Manager > + > Add package from git URL:
 
 ```
-https://github.com/bivrotha/bivrotha-unity.git
+https://github.com/bivrotha-dev/bivrotha-unity.git
 ```
 
 Or add a release `.tgz` with "Add package from tarball". Requires Unity 2021.3+.

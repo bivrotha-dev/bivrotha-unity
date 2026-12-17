@@ -37,7 +37,7 @@ namespace Bivrotha.Unity
     public sealed class BivrothaBehaviour : MonoBehaviour
     {
         [SerializeField] string propertyKey = "";
-        [SerializeField] string endpoint = "https://edge.bivrotha.net";
+        [SerializeField] string endpoint = "https://edge.bivrotha.com";
 
         public static BivrothaClient? Client { get; private set; }
 
