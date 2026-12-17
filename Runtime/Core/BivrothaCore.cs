@@ -44,12 +44,20 @@ namespace Bivrotha.Unity
         public void Remove(string key) => File.Delete(Path.Combine(dir, key));
     }
 
+    /// <summary>GETs a URL and returns (status, body). Throw when offline.</summary>
+    public interface IFetcher
+    {
+        Task<(int Status, string Body)> GetAsync(string url);
+    }
+
     public sealed class BivrothaOptions
     {
         public string PropertyKey = "";
         public string Endpoint = "https://edge.bivrotha.com";
         public IStorage Storage = null!;
         public ITransport Transport = null!;
+        /// <summary>Needed for flags and remote config; without it both fail closed.</summary>
+        public IFetcher? Fetcher;
         public int BatchSize = 20;
         public int MaxQueue = 500;
         public string? Locale;
@@ -64,7 +72,7 @@ namespace Bivrotha.Unity
     public sealed class BivrothaClient
     {
         public const string SdkVersion = "0.2.0";
-        const string QKey = "bvr_q", AKey = "bvr_aid";
+        const string QKey = "bvr_q", AKey = "bvr_aid", PzKey = "bvr_pz";
 
         readonly BivrothaOptions o;
         readonly string endpoint;
@@ -74,6 +82,11 @@ namespace Bivrotha.Unity
         string anon = Uuid.V7(DateTimeOffset.UtcNow);
         string? accountId;
         bool sending;
+        string? screenName, groupId;
+        bool killed, personalizationOn;
+        Dictionary<string, Flag>? flagDoc;
+        string? flagEnv;
+        readonly HashSet<string> exposed = new HashSet<string>();
 
         public BivrothaClient(BivrothaOptions options)
         {
@@ -93,6 +106,8 @@ namespace Bivrotha.Unity
                 var saved = o.Storage.Get(AKey);
                 if (!string.IsNullOrEmpty(saved)) anon = saved!;
                 else o.Storage.Set(AKey, anon);
+                if (o.Storage.Get(PzKey) != null) personalizationOn = true;
+                else if (personalizationOn) o.Storage.Set(PzKey, "1");
                 List<string> pending;
                 lock (gate) { pending = mem; mem = new List<string>(); Save(Load().Concat(pending).ToList()); }
                 await FlushAsync().ConfigureAwait(false);
@@ -102,6 +117,9 @@ namespace Bivrotha.Unity
                 lock (gate) mem.Clear();
                 o.Storage.Remove(QKey);
                 o.Storage.Remove(AKey);
+                o.Storage.Remove(PzKey);
+                personalizationOn = false;
+                flagDoc = null;
                 // revoke notice carries no profile data and is never stored
                 try { await PostAsync(new List<string> { Make("consent.revoke", null) }).ConfigureAwait(false); } catch { }
             }
@@ -110,7 +128,7 @@ namespace Bivrotha.Unity
 
         public async Task TrackAsync(string name, IDictionary<string, object?>? attrs = null)
         {
-            if (Consent == ConsentStatus.Denied) return;
+            if (Consent == ConsentStatus.Denied || killed) return; // kill switch: not even held
             var e = Make(name, attrs);
             int count;
             lock (gate)
@@ -127,8 +145,136 @@ namespace Bivrotha.Unity
             return TrackAsync("identify");
         }
 
+        static Dictionary<string, object?> Copy(IDictionary<string, object?>? d) =>
+            d != null ? new Dictionary<string, object?>(d) : new Dictionary<string, object?>();
+
+        /// <summary>Records a screen view (screen, plus the previous one as from).</summary>
+        public Task ScreenAsync(string name, IDictionary<string, object?>? attrs = null)
+        {
+            var a = Copy(attrs);
+            a["screen"] = name;
+            if (screenName != null) a["from"] = screenName;
+            screenName = name;
+            return TrackAsync("screen_view", a);
+        }
+
+        /// <summary>Records the push token (provider: apns, fcm, ...) after consent.</summary>
+        public Task SetPushTokenAsync(string token, string provider) =>
+            TrackAsync("$push_token",
+                new Dictionary<string, object?> { ["provider"] = provider, ["token"] = token });
+
+        /// <summary>Tracks deep_link_opened with utm_* attribution only.</summary>
+        public Task OpenUrlAsync(string url) => TrackAsync("deep_link_opened", Attribution(url));
+
+        static readonly string[] CampaignKeys =
+            { "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content" };
+
+        public static Dictionary<string, object?> Attribution(string url)
+        {
+            var outp = new Dictionary<string, object?>();
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var u)) return outp;
+            outp["link"] = u.GetLeftPart(UriPartial.Path);
+            foreach (var kv in u.Query.TrimStart('?').Split('&'))
+            {
+                var eq = kv.IndexOf('=');
+                if (eq <= 0) continue;
+                var k = Uri.UnescapeDataString(kv.Substring(0, eq)).ToLowerInvariant();
+                var v = Uri.UnescapeDataString(kv.Substring(eq + 1).Replace('+', ' '));
+                if (CampaignKeys.Contains(k) && v.Length > 0) outp[k] = v;
+            }
+            return outp;
+        }
+
+        /// <summary>Links a previous id (e.g. pre-login anonymous id) to this subject.</summary>
+        public Task AliasAsync(string previousId) =>
+            TrackAsync("alias", new Dictionary<string, object?> { ["previousId"] = previousId });
+
+        /// <summary>Associates the user with a group; later events carry $group_id.</summary>
+        public Task GroupAsync(string id, IDictionary<string, object?>? traits = null)
+        {
+            groupId = id;
+            var t = Copy(traits);
+            t["groupId"] = id;
+            return TrackAsync("group", t);
+        }
+
+        public bool Personalization => personalizationOn;
+
+        /// <summary>Grants or withdraws the personalization purpose (flags).</summary>
+        public void SetPersonalization(bool on)
+        {
+            personalizationOn = on;
+            if (!on) flagDoc = null;
+            if (Consent != ConsentStatus.Granted) return;
+            if (on) o.Storage.Set(PzKey, "1"); else o.Storage.Remove(PzKey);
+        }
+
+        public void RefreshFlags() => flagDoc = null;
+
+        /// <summary>
+        /// Flag decision for key, evaluated locally (ruleset v2). Bucketed by the account id once
+        /// identified. Fails closed to fallback without consent, personalization or a fetcher.
+        /// </summary>
+        public async Task<FlagDecision> DecisionAsync(string key, IList<string>? segments = null,
+            IDictionary<string, object?>? traits = null, string fallback = "control")
+        {
+            var miss = new FlagDecision(fallback, fallback, false);
+            if (Consent != ConsentStatus.Granted || !personalizationOn) return miss;
+            if (o.Fetcher == null) return miss;
+            var doc = flagDoc;
+            if (doc == null)
+            {
+                try
+                {
+                    var url = $"{endpoint}/v1/flags?k={Uri.EscapeDataString(o.PropertyKey)}";
+                    var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+                    if (status < 200 || status >= 300) return miss;
+                    var parsed = Flags.ParseDoc(body);
+                    flagEnv = parsed.Environment;
+                    doc = flagDoc = parsed.Flags;
+                }
+                catch { return miss; } // a flag read must never crash the game
+            }
+            if (!doc.TryGetValue(key, out var flag)) return miss;
+            var subject = accountId ?? anon;
+            var now = (o.Now?.Invoke() ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds();
+            var d = Flags.Evaluate(flag, new FlagContext
+            {
+                Subject = subject, Segments = segments ?? new List<string>(),
+                Traits = Copy(traits), Environment = flagEnv, Now = now,
+            });
+            if (d.Exposure && exposed.Add($"{key}\0{d.Variant}\0{subject}"))
+                await TrackAsync("$exposure", new Dictionary<string, object?>
+                    { ["flag"] = key, ["variant"] = d.Variant }).ConfigureAwait(false);
+            return d;
+        }
+
+        public async Task<string> VariantAsync(string key, IList<string>? segments = null,
+            IDictionary<string, object?>? traits = null, string fallback = "control") =>
+            (await DecisionAsync(key, segments, traits, fallback).ConfigureAwait(false)).Variant;
+
+        /// <summary>
+        /// Fetches the property's remote SDK config. enabled: false is the kill switch: queued
+        /// events are purged and nothing is tracked until a later config re-enables it.
+        /// </summary>
+        public async Task<Dictionary<string, object?>> RefreshConfigAsync()
+        {
+            if (o.Fetcher == null) throw new InvalidOperationException("Fetcher is required");
+            var url = $"{endpoint}/v1/sdk-config?k={Uri.EscapeDataString(o.PropertyKey)}";
+            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            if (status < 200 || status >= 300)
+                throw new InvalidOperationException($"sdk-config: status {status}");
+            var cfg = JsonReader.Parse(body) as Dictionary<string, object?> ?? Copy(null);
+            killed = cfg.TryGetValue("enabled", out var en) && en is false;
+            if (killed) { lock (gate) mem.Clear(); o.Storage.Remove(QKey); }
+            return cfg;
+        }
+
         public void Reset()
         {
+            groupId = null;
+            flagDoc = null;
+            exposed.Clear();
             accountId = null;
             anon = Uuid.V7(DateTimeOffset.UtcNow);
             lock (gate) mem.Clear();
@@ -173,6 +319,12 @@ namespace Bivrotha.Unity
             var now = o.Now?.Invoke() ?? DateTimeOffset.UtcNow;
             var subject = new Dictionary<string, object?> { ["propertyIdScoped"] = anon };
             if (accountId != null) subject["accountId"] = accountId;
+            var grouped = groupId != null && name != "consent.revoke";
+            if (grouped && (attrs == null || !attrs.ContainsKey("$group_id")))
+            {
+                attrs = Copy(attrs);
+                attrs["$group_id"] = groupId;
+            }
             var context = new Dictionary<string, object?>();
             if (o.Locale != null) context["locale"] = o.Locale;
             return Json.Write(new Dictionary<string, object?>

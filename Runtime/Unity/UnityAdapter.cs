@@ -31,6 +31,25 @@ namespace Bivrotha.Unity
         }
     }
 
+    /// <summary>IFetcher over UnityWebRequest GET (flags, remote config).</summary>
+    public sealed class UnityWebRequestFetcher : IFetcher
+    {
+        public Task<(int Status, string Body)> GetAsync(string url)
+        {
+            var tcs = new TaskCompletionSource<(int, string)>();
+            var req = UnityWebRequest.Get(url);
+            req.timeout = 10;
+            req.SendWebRequest().completed += _ =>
+            {
+                if (req.result == UnityWebRequest.Result.ConnectionError)
+                    tcs.SetException(new System.Exception(req.error));
+                else tcs.SetResult(((int)req.responseCode, req.downloadHandler.text ?? ""));
+                req.Dispose();
+            };
+            return tcs.Task;
+        }
+    }
+
     /// <summary>
     /// Drop on a GameObject in your first scene. Persists to Application.persistentDataPath/bivrotha,
     /// emits session_start/session_end and scene_loaded, and flushes when the app is paused or quits.
@@ -58,14 +77,24 @@ namespace Bivrotha.Unity
                 Endpoint = endpoint,
                 Storage = new FileStorage(System.IO.Path.Combine(Application.persistentDataPath, "bivrotha")),
                 Transport = new UnityWebRequestTransport(),
+                Fetcher = new UnityWebRequestFetcher(),
                 Locale = Application.systemLanguage.ToString(),
             });
             Session = new SessionTracker(Client) { Timeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes) };
             if (trackSessions) _ = Session.Start();
             if (trackScenes) SceneManager.sceneLoaded += OnSceneLoaded;
+            Application.deepLinkActivated += OnDeepLink;
+            // cold start via a deep link
+            if (!string.IsNullOrEmpty(Application.absoluteURL)) OnDeepLink(Application.absoluteURL);
         }
 
-        void OnDestroy() { if (trackScenes) SceneManager.sceneLoaded -= OnSceneLoaded; }
+        static void OnDeepLink(string url) => _ = Client?.OpenUrlAsync(url);
+
+        void OnDestroy()
+        {
+            if (trackScenes) SceneManager.sceneLoaded -= OnSceneLoaded;
+            Application.deepLinkActivated -= OnDeepLink;
+        }
 
         void OnSceneLoaded(Scene scene, LoadSceneMode mode) => _ = Session?.SceneLoaded(scene.name, mode.ToString().ToLowerInvariant());
 
@@ -85,5 +114,12 @@ namespace Bivrotha.Unity
         public static Task SetConsent(ConsentStatus s) => Client?.SetConsentAsync(s) ?? Task.CompletedTask;
         public static Task Track(string name, IDictionary<string, object?>? attrs = null) => Client?.TrackAsync(name, attrs) ?? Task.CompletedTask;
         public static Task Identify(string accountId) => Client?.IdentifyAsync(accountId) ?? Task.CompletedTask;
+
+        public static Task Screen(string name, IDictionary<string, object?>? attrs = null) =>
+            Client?.ScreenAsync(name, attrs) ?? Task.CompletedTask;
+        public static Task SetPushToken(string token, string provider) =>
+            Client?.SetPushTokenAsync(token, provider) ?? Task.CompletedTask;
+        public static Task<string> Variant(string key, string fallback = "control") =>
+            Client?.VariantAsync(key, fallback: fallback) ?? Task.FromResult(fallback);
     }
 }

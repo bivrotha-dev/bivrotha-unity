@@ -2,6 +2,16 @@
 
 All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow [semver](https://semver.org/) (see STABILITY.md).
 
+## [Unreleased]
+
+### Added
+- Feature flags: `DecisionAsync`, `VariantAsync`, `SetPersonalization` and `Flags.Evaluate`
+  (ruleset v2, local evaluation, `$exposure` deduped), pinned by `sdk/flags-v2-vectors.json`.
+  Needs `BivrothaOptions.Fetcher` (`UnityWebRequestFetcher` in `BivrothaBehaviour`).
+- `ScreenAsync`, `OpenUrlAsync` (utm_* only; `BivrothaBehaviour` hooks
+  `Application.deepLinkActivated`), `SetPushTokenAsync`, `AliasAsync`, `GroupAsync`.
+- `RefreshConfigAsync()` with the remote kill switch (`enabled: false`).
+
 ## [0.2.0] - 2026-12-17
 
 ### Added

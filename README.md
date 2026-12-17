@@ -47,6 +47,20 @@ await BivrothaBehaviour.Identify("account-123");
 The queue is flushed whenever the app is paused. Outside a MonoBehaviour, drive `SessionTracker`
 yourself (`Start`, `Pause`, `Resume`, `Quit`, `SceneLoaded`).
 
+## Screens, deep links, push and flags
+
+```csharp
+await BivrothaBehaviour.Screen("Shop");                    // screen_view with `from`
+await BivrothaBehaviour.SetPushToken(token, "fcm");        // or "apns"; sent only after consent
+BivrothaBehaviour.Client!.SetPersonalization(true);       // flags need the personalization purpose
+var v = await BivrothaBehaviour.Variant("shop_layout");    // local evaluation, $exposure once
+await BivrothaBehaviour.Client!.GroupAsync("guild-7");     // later events carry $group_id
+await BivrothaBehaviour.Client!.RefreshConfigAsync();      // enabled: false stops all tracking
+```
+
+Deep links are tracked automatically (`Application.deepLinkActivated` and a cold-start
+`Application.absoluteURL`) as `deep_link_opened` with `utm_*` attribution only.
+
 ## App Store privacy manifest
 
 The package ships `Runtime/Plugins/iOS/PrivacyInfo.xcprivacy`; Unity 2022.3.12+ copies package
