@@ -223,7 +223,7 @@ namespace Bivrotha.Unity
                 return new Dictionary<string, object?> { ["fallback"] = "no_consent", ["items"] = new List<object?>() };
             var b = Copy(body);
             if (personalizationOn) b["subject"] = SubjectId;
-            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}/v1/recommend?k={K}", Json.Write(b))
+            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{Routes.Recommend}?k={K}", Json.Write(b))
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"recommend: status {status}");
             return JsonReader.Parse(res) as Dictionary<string, object?> ?? Copy(null);
@@ -355,7 +355,7 @@ namespace Bivrotha.Unity
             {
                 try
                 {
-                    var url = $"{endpoint}/v1/flags?k={Uri.EscapeDataString(o.PropertyKey)}";
+                    var url = $"{endpoint}{Routes.Flags}?k={Uri.EscapeDataString(o.PropertyKey)}";
                     var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
                     if (status < 200 || status >= 300) return miss;
                     var parsed = Flags.ParseDoc(body);
@@ -389,7 +389,7 @@ namespace Bivrotha.Unity
         public async Task<Dictionary<string, object?>> RefreshConfigAsync()
         {
             if (o.Fetcher == null) throw new InvalidOperationException("Fetcher is required");
-            var url = $"{endpoint}/v1/sdk-config?k={Uri.EscapeDataString(o.PropertyKey)}";
+            var url = $"{endpoint}{Routes.SdkConfig}?k={Uri.EscapeDataString(o.PropertyKey)}";
             var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
             if (status < 200 || status >= 300)
                 throw new InvalidOperationException($"sdk-config: status {status}");
@@ -437,7 +437,7 @@ namespace Bivrotha.Unity
         void Trim(List<string> q) { if (q.Count > o.MaxQueue) q.RemoveRange(0, q.Count - o.MaxQueue); }
 
         Task<int> PostAsync(List<string> events) =>
-            o.Transport.PostAsync($"{endpoint}/v1/batch?k={Uri.EscapeDataString(o.PropertyKey)}", "{\"events\":[" + string.Join(",", events) + "]}");
+            o.Transport.PostAsync($"{endpoint}{Routes.Batch}?k={Uri.EscapeDataString(o.PropertyKey)}", "{\"events\":[" + string.Join(",", events) + "]}");
 
         List<string> Load() =>
             (o.Storage.Get(QKey) ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
