@@ -231,6 +231,39 @@ namespace Bivrotha.Unity
         }
 
         /// <summary>
+        /// What players like this one went on to do (POST /v1/lookalike, docs/lookalikes.md): aggregates
+        /// over at least 50 similar past users, never ids. <paramref name="context"/> is the first request
+        /// and session (referrer, utm, userAgent, landingUrl, localHour, events); <paramref name="options"/>
+        /// may hold subject, consent, scope, outcomes and explain. Nothing is attached for you.
+        /// </summary>
+        public Task<Dictionary<string, object?>> LookalikeAsync(IDictionary<string, object?>? context = null,
+            IDictionary<string, object?>? options = null)
+        {
+            var b = Copy(options);
+            b["context"] = context;
+            return PostJsonAsync(Routes.Lookalike, b, "lookalike");
+        }
+
+        /// <summary>Similarity to a seed (segment, audience, list, best_customers): score, percentile.</summary>
+        public Task<Dictionary<string, object?>> LookalikeScoreAsync(string seed, IDictionary<string, object?>? options = null)
+        {
+            if (string.IsNullOrEmpty(seed)) throw new ArgumentException("seed is required", nameof(seed));
+            var b = new Dictionary<string, object?> { ["seed"] = seed };
+            foreach (var kv in Copy(options)) b[kv.Key] = kv.Value;
+            return PostJsonAsync(Routes.LookalikeScore, b, "lookalikeScore");
+        }
+
+        async Task<Dictionary<string, object?>> PostJsonAsync(string route, Dictionary<string, object?> fields, string what)
+        {
+            if (o.Requester == null) throw new InvalidOperationException($"{what}: no Requester configured");
+            var body = fields.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
+            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{route}?k={K}", Json.Write(body))
+                .ConfigureAwait(false);
+            if (status < 200 || status >= 300) throw new InvalidOperationException($"{what}: status {status}");
+            return JsonReader.Parse(res) as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+        }
+
+        /// <summary>
         /// Re-ranks candidate item ids for this user; empty without personalization. To rank by attributes, call
         /// RecommendationsAsync with "candidates": [{id, brand, size, category, price}]; its "removed" lists
         /// {id, reason} for candidates left out.
