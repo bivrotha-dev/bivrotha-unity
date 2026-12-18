@@ -75,6 +75,16 @@ required-reason APIs. On older Unity versions merge it into your app's manifest 
 - `granted`: the queue is persisted (it survives restarts) and sent in batches to `https://edge.bivrotha.com/v1/batch?k=<key>`.
 - Leaving `granted`: storage and the anonymous id are purged, and only a `consent.revoke` notice is sent.
 
+## Features, recommendations, profile and preferences
+
+| Call | Edge route | Notes |
+|---|---|---|
+| `FeaturesAsync(patterns)` | `GET /v1/profiles/{subject}/features` | empty without personalization consent |
+| `RecommendationsAsync(body)`, `RecommendAsync(candidateIds)` | `POST /v1/recommend` | needs `Requester` (`UnityWebRequestRequester`) |
+| `ProfileAsync(include, keys, explain)` | `GET /v1/profiles/{subject}` | null without personalization consent |
+| `Get/Set/ClearPreferencesAsync` | `/v1/profiles/{subject}/preferences` | analytics consent is enough |
+| `MaxAccountsPerDevice` (default 3) | | an account past the cap gets a fresh anonymous id |
+
 ## Compatibility and support
 
 - Feature support across every SDK: [SDK support matrix](SUPPORT-MATRIX.md). Every mobile SDK passes the same conformance suite (`mobile-conformance.json`: consent gating, batching, retries, UUIDv7 ids, purposes); every server SDK passes `conformance.json`.
