@@ -126,4 +126,46 @@ public class ParityTests
         await c.TrackAsync("a");
         Assert.Empty(e.Bodies);
     }
+
+    sealed class Req : IRequester
+    {
+        public readonly List<(string Method, string Url, string? Body)> Calls = new();
+        public Task<(int Status, string Body)> SendAsync(string method, string url, string? body)
+        {
+            Calls.Add((method, url, body));
+            return Task.FromResult((200, "{\"items\":[{\"id\":\"a\",\"score\":1}],\"values\":{}}"));
+        }
+    }
+
+    [Fact]
+    public async Task AccountCapProfilePreferencesFeaturesAndRecommend()
+    {
+        var e = new Edge { Doc = "{\"maxAccountsPerDevice\":2,\"known\":true,\"features\":[{\"key\":\"interest.x\",\"value\":2}]}" };
+        var r = new Req();
+        var c = new BivrothaClient(new BivrothaOptions
+        {
+            PropertyKey = "pk", Endpoint = "https://e", Storage = new Mem(),
+            Transport = e, Fetcher = e, Requester = r, BatchSize = 1,
+        });
+        await c.SetConsentAsync(ConsentStatus.Granted);
+        await c.RefreshConfigAsync();
+        await c.IdentifyAsync("a1");
+        await c.IdentifyAsync("a2");
+        c.Reset();
+        await c.TrackAsync("anon");
+        var anon = e.Bodies.Last().Split("propertyIdScoped\":\"")[1].Split('"')[0];
+        await c.IdentifyAsync("a3"); // third account on a cap of 2: fresh anonymous id
+        Assert.DoesNotContain(anon, e.Bodies.Last());
+        Assert.Null(await c.ProfileAsync());
+        Assert.Empty(await c.FeaturesAsync(new[] { "interest.*" }));
+        c.SetPersonalization(true);
+        Assert.Equal(true, (await c.ProfileAsync(explain: true))!["known"]);
+        Assert.Contains("explain=1", e.Gets.Last());
+        Assert.Equal(2.0, (await c.FeaturesAsync(new[] { "interest.*" }))["interest.x"]);
+        Assert.Single(await c.RecommendAsync(new[] { "a" }));
+        Assert.Contains("\"subject\":\"a3\"", r.Calls.Last().Body);
+        await c.SetPreferencesAsync(new Dictionary<string, object?> { ["tone"] = "short" });
+        Assert.Equal("PUT", r.Calls.Last().Method);
+        Assert.EndsWith("/v1/profiles/a3/preferences?k=pk", r.Calls.Last().Url);
+    }
 }

@@ -5,6 +5,10 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 ## [Unreleased]
 
 ### Added
+
+- `FeaturesAsync`, `RecommendationsAsync` / `RecommendAsync`, `ProfileAsync`, preferences (`Get/Set/ClearPreferencesAsync`, via the new `IRequester` and `UnityWebRequestRequester`), and `MaxAccountsPerDevice` (shared-device cap, default 3).
+
+### Added
 - Feature flags: `DecisionAsync`, `VariantAsync`, `SetPersonalization` and `Flags.Evaluate`
   (ruleset v2, local evaluation, `$exposure` deduped), pinned by `sdk/flags-v2-vectors.json`.
   Needs `BivrothaOptions.Fetcher` (`UnityWebRequestFetcher` in `BivrothaBehaviour`).
