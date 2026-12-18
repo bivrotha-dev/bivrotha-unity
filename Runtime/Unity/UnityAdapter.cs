@@ -50,6 +50,29 @@ namespace Bivrotha.Unity
         }
     }
 
+    /// <summary>IRequester over UnityWebRequest (recommend POST, preferences PUT/DELETE).</summary>
+    public sealed class UnityWebRequestRequester : IRequester
+    {
+        public Task<(int Status, string Body)> SendAsync(string method, string url, string? jsonBody)
+        {
+            var tcs = new TaskCompletionSource<(int, string)>();
+            var req = new UnityWebRequest(url, method) { downloadHandler = new DownloadHandlerBuffer(), timeout = 10 };
+            if (jsonBody != null)
+            {
+                req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody));
+                req.SetRequestHeader("content-type", "application/json");
+            }
+            req.SendWebRequest().completed += _ =>
+            {
+                if (req.result == UnityWebRequest.Result.ConnectionError)
+                    tcs.SetException(new System.Exception(req.error));
+                else tcs.SetResult(((int)req.responseCode, req.downloadHandler.text ?? ""));
+                req.Dispose();
+            };
+            return tcs.Task;
+        }
+    }
+
     /// <summary>
     /// Drop on a GameObject in your first scene. Persists to Application.persistentDataPath/bivrotha,
     /// emits session_start/session_end and scene_loaded, and flushes when the app is paused or quits.
@@ -78,6 +101,7 @@ namespace Bivrotha.Unity
                 Storage = new FileStorage(System.IO.Path.Combine(Application.persistentDataPath, "bivrotha")),
                 Transport = new UnityWebRequestTransport(),
                 Fetcher = new UnityWebRequestFetcher(),
+                Requester = new UnityWebRequestRequester(),
                 Locale = Application.systemLanguage.ToString(),
             });
             Session = new SessionTracker(Client) { Timeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes) };

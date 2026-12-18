@@ -50,6 +50,12 @@ namespace Bivrotha.Unity
         Task<(int Status, string Body)> GetAsync(string url);
     }
 
+    /// <summary>Any-method request with an optional JSON body (recommend, preferences).</summary>
+    public interface IRequester
+    {
+        Task<(int Status, string Body)> SendAsync(string method, string url, string? jsonBody);
+    }
+
     public sealed class BivrothaOptions
     {
         public string PropertyKey = "";
@@ -58,6 +64,14 @@ namespace Bivrotha.Unity
         public ITransport Transport = null!;
         /// <summary>Needed for flags and remote config; without it both fail closed.</summary>
         public IFetcher? Fetcher;
+        /// <summary>Needed for recommendations and preferences; without it they fail closed.</summary>
+        public IRequester? Requester;
+        /// <summary>
+        /// Shared-device protection (ID-4): at most this many accounts are linked to one anonymous
+        /// id; an account beyond the cap gets a fresh anonymous id first. 0 = no cap. A remote
+        /// maxAccountsPerDevice from RefreshConfigAsync wins.
+        /// </summary>
+        public int MaxAccountsPerDevice = 3;
         public int BatchSize = 20;
         public int MaxQueue = 500;
         public string? Locale;
@@ -72,7 +86,8 @@ namespace Bivrotha.Unity
     public sealed class BivrothaClient
     {
         public const string SdkVersion = "0.2.0";
-        const string QKey = "bvr_q", AKey = "bvr_aid", PzKey = "bvr_pz";
+        const string QKey = "bvr_q", AKey = "bvr_aid", PzKey = "bvr_pz", AccKey = "bvr_acc";
+        int? remoteCap;
 
         readonly BivrothaOptions o;
         readonly string endpoint;
@@ -118,6 +133,7 @@ namespace Bivrotha.Unity
                 o.Storage.Remove(QKey);
                 o.Storage.Remove(AKey);
                 o.Storage.Remove(PzKey);
+                o.Storage.Remove(AccKey);
                 personalizationOn = false;
                 flagDoc = null;
                 // revoke notice carries no profile data and is never stored
@@ -141,8 +157,121 @@ namespace Bivrotha.Unity
 
         public Task IdentifyAsync(string account)
         {
+            if (account != accountId) DeviceAccount(account);
             accountId = account;
             return TrackAsync("identify");
+        }
+
+        /// <summary>Accounts linked to this device; past the cap: a fresh anonymous id (ID-4).</summary>
+        void DeviceAccount(string id)
+        {
+            var granted = Consent == ConsentStatus.Granted;
+            var list = granted
+                ? (o.Storage.Get(AccKey) ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList()
+                : new List<string>();
+            if (list.Contains(id)) return;
+            var cap = remoteCap ?? o.MaxAccountsPerDevice;
+            if (cap > 0 && list.Count >= cap)
+            {
+                anon = Uuid.V7(DateTimeOffset.UtcNow);
+                flagDoc = null;
+                exposed.Clear();
+                if (granted) o.Storage.Set(AKey, anon);
+                list = list.Skip(list.Count - cap + 1).ToList(); // forget the oldest: stays at the cap
+            }
+            list.Add(id);
+            if (granted) o.Storage.Set(AccKey, string.Join("\n", list));
+        }
+
+        string SubjectId => accountId ?? anon;
+        string K => Uri.EscapeDataString(o.PropertyKey);
+        bool CanPersonalize => Consent == ConsentStatus.Granted && personalizationOn;
+
+        /// <summary>Profile features matching any glob ("interest.*"); empty without personalization.</summary>
+        public async Task<Dictionary<string, double>> FeaturesAsync(IList<string> patterns)
+        {
+            var out_ = new Dictionary<string, double>();
+            if (!CanPersonalize || o.Fetcher == null) return out_;
+            var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/features?k={K}&purpose=personalization";
+            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            if (status < 200 || status >= 300) throw new InvalidOperationException($"features: status {status}");
+            var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
+            if (doc == null || !(doc.TryGetValue("features", out var fs) && fs is List<object?> list)) return out_;
+            foreach (var f in list.OfType<Dictionary<string, object?>>())
+            {
+                if (!(f.TryGetValue("key", out var k) && k is string key)) continue;
+                // protojson omits zero-valued doubles
+                if (patterns.Any(p => GlobMatch(p, key)))
+                    out_[key] = f.TryGetValue("value", out var v) && v is double d ? d : 0;
+            }
+            return out_;
+        }
+
+        /// <summary>'interest.*' style glob: '*' matches any run of characters.</summary>
+        public static bool GlobMatch(string pattern, string s) =>
+            System.Text.RegularExpressions.Regex.IsMatch(s,
+                "^" + string.Join(".*", pattern.Split('*').Select(System.Text.RegularExpressions.Regex.Escape)) + "$");
+
+        /// <summary>
+        /// The one recommend body (docs/recommendations.md); keys are sent as-is. Without consent
+        /// nothing is sent ({fallback: no_consent, items: []}); without personalization the subject
+        /// is left out, so the edge answers non-personally.
+        /// </summary>
+        public async Task<Dictionary<string, object?>> RecommendationsAsync(IDictionary<string, object?>? body = null)
+        {
+            if (Consent != ConsentStatus.Granted || o.Requester == null)
+                return new Dictionary<string, object?> { ["fallback"] = "no_consent", ["items"] = new List<object?>() };
+            var b = Copy(body);
+            if (personalizationOn) b["subject"] = SubjectId;
+            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}/v1/recommend?k={K}", Json.Write(b))
+                .ConfigureAwait(false);
+            if (status < 200 || status >= 300) throw new InvalidOperationException($"recommend: status {status}");
+            return JsonReader.Parse(res) as Dictionary<string, object?> ?? Copy(null);
+        }
+
+        /// <summary>Re-ranks candidate item ids for this user; empty without personalization.</summary>
+        public async Task<List<object?>> RecommendAsync(IList<string> candidateIds, int limit = 6)
+        {
+            if (!CanPersonalize) return new List<object?>();
+            var r = await RecommendationsAsync(new Dictionary<string, object?>
+                { ["candidateIds"] = candidateIds.Cast<object?>().ToList(), ["limit"] = limit }).ConfigureAwait(false);
+            return r.TryGetValue("items", out var items) && items is List<object?> l ? l : new List<object?>();
+        }
+
+        /// <summary>
+        /// The user's profile document (GET /v1/profiles/{subject}): only granted purposes, never
+        /// identifiers. Null without personalization consent or a fetcher.
+        /// </summary>
+        public async Task<Dictionary<string, object?>?> ProfileAsync(IList<string>? include = null,
+            IList<string>? keys = null, bool explain = false)
+        {
+            if (!CanPersonalize || o.Fetcher == null) return null;
+            var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}?k={K}&purpose=personalization";
+            if (include != null && include.Count > 0) url += "&include=" + Uri.EscapeDataString(string.Join(",", include));
+            if (keys != null && keys.Count > 0) url += "&keys=" + Uri.EscapeDataString(string.Join(",", keys));
+            if (explain) url += "&explain=1";
+            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            if (status < 200 || status >= 300) throw new InvalidOperationException($"profile: status {status}");
+            return JsonReader.Parse(body) as Dictionary<string, object?>;
+        }
+
+        /// <summary>The user's stated preferences; only analytics consent is needed. Null before it.</summary>
+        public Task<Dictionary<string, object?>?> GetPreferencesAsync() => PrefsAsync("GET", null);
+
+        /// <summary>Sets preferences; a null value clears one key.</summary>
+        public Task<Dictionary<string, object?>?> SetPreferencesAsync(IDictionary<string, object?> values) =>
+            PrefsAsync("PUT", Json.Write(new Dictionary<string, object?> { ["values"] = Copy(values) }));
+
+        /// <summary>Clears every stated preference.</summary>
+        public Task<Dictionary<string, object?>?> ClearPreferencesAsync() => PrefsAsync("DELETE", null);
+
+        async Task<Dictionary<string, object?>?> PrefsAsync(string method, string? body)
+        {
+            if (Consent != ConsentStatus.Granted || o.Requester == null) return null;
+            var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/preferences?k={K}";
+            var (status, res) = await o.Requester.SendAsync(method, url, body).ConfigureAwait(false);
+            if (status < 200 || status >= 300) throw new InvalidOperationException($"preferences: status {status}");
+            return JsonReader.Parse(res) as Dictionary<string, object?>;
         }
 
         static Dictionary<string, object?> Copy(IDictionary<string, object?>? d) =>
@@ -266,6 +395,7 @@ namespace Bivrotha.Unity
                 throw new InvalidOperationException($"sdk-config: status {status}");
             var cfg = JsonReader.Parse(body) as Dictionary<string, object?> ?? Copy(null);
             killed = cfg.TryGetValue("enabled", out var en) && en is false;
+            remoteCap = cfg.TryGetValue("maxAccountsPerDevice", out var cap) && cap is double c ? (int)c : (int?)null;
             if (killed) { lock (gate) mem.Clear(); o.Storage.Remove(QKey); }
             return cfg;
         }
