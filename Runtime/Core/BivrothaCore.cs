@@ -230,7 +230,11 @@ namespace Bivrotha.Unity
             return JsonReader.Parse(res) as Dictionary<string, object?> ?? Copy(null);
         }
 
-        /// <summary>Re-ranks candidate item ids for this user; empty without personalization.</summary>
+        /// <summary>
+        /// Re-ranks candidate item ids for this user; empty without personalization. To rank by attributes, call
+        /// RecommendationsAsync with "candidates": [{id, brand, size, category, price}]; its "removed" lists
+        /// {id, reason} for candidates left out.
+        /// </summary>
         public async Task<List<object?>> RecommendAsync(IList<string> candidateIds, int limit = 6)
         {
             if (!CanPersonalize) return new List<object?>();
