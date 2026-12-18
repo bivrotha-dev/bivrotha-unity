@@ -192,7 +192,8 @@ namespace Bivrotha.Unity
         {
             var out_ = new Dictionary<string, double>();
             if (!CanPersonalize || o.Fetcher == null) return out_;
-            var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/features?k={K}&purpose=personalization";
+            var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/features?k={K}&purpose=personalization"
+                + string.Concat(patterns.Select(p => "&keys=" + Uri.EscapeDataString(p)));
             var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"features: status {status}");
             var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
@@ -273,6 +274,36 @@ namespace Bivrotha.Unity
             if (status < 200 || status >= 300) throw new InvalidOperationException($"preferences: status {status}");
             return JsonReader.Parse(res) as Dictionary<string, object?>;
         }
+
+        /// <summary>
+        /// Native in-app channel: unread journey messages, newest first. Sending already required the
+        /// journey's consent purpose, so reading needs only consent (a stable id). Empty before it.
+        /// </summary>
+        public async Task<List<Dictionary<string, object?>>> MessagesAsync(int? limit = null)
+        {
+            if (Consent != ConsentStatus.Granted || o.Fetcher == null) return new List<Dictionary<string, object?>>();
+            var url = $"{endpoint}{MsgPath()}?k={K}" + (limit.HasValue ? $"&limit={limit.Value}" : "");
+            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
+            var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
+            return doc != null && doc.TryGetValue("messages", out var m) && m is List<object?> list
+                ? list.OfType<Dictionary<string, object?>>().ToList()
+                : new List<Dictionary<string, object?>>();
+        }
+
+        /// <summary>Marks messages read once shown or dismissed; returns how many changed.</summary>
+        public async Task<int> MarkReadAsync(IList<string> ids)
+        {
+            if (Consent != ConsentStatus.Granted || o.Requester == null || ids.Count == 0) return 0;
+            var body = Json.Write(new Dictionary<string, object?> { ["ids"] = ids.Take(100).ToList() });
+            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{MsgPath()}/read?k={K}", body)
+                .ConfigureAwait(false);
+            if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
+            return JsonReader.Parse(res) is Dictionary<string, object?> d && d.TryGetValue("read", out var n) && n is double x
+                ? (int)x : 0;
+        }
+
+        string MsgPath() => Routes.Messages.Replace("{subject}", Uri.EscapeDataString(SubjectId));
 
         static Dictionary<string, object?> Copy(IDictionary<string, object?>? d) =>
             d != null ? new Dictionary<string, object?>(d) : new Dictionary<string, object?>();

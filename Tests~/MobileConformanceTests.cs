@@ -12,13 +12,13 @@ public class MobileConformanceTests
     static string FixturePath([System.Runtime.CompilerServices.CallerFilePath] string here = "")
     {
         var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, ".."));
-        var mirror = Path.Combine(root, "testdata/mobile-conformance.json");
-        return File.Exists(mirror) ? mirror : Path.Combine(root, "../react-native/mobile-conformance.json");
+        var mirror = Path.Combine(root, "testdata/conformance.json");
+        return File.Exists(mirror) ? mirror : Path.Combine(root, "../conformance.json");
     }
 
     static string Here([System.Runtime.CompilerServices.CallerFilePath] string here = "") => Path.GetDirectoryName(here)!;
 
-    static readonly JsonElement Root = JsonDocument.Parse(File.ReadAllText(FixturePath())).RootElement;
+    static readonly JsonElement Root = JsonDocument.Parse(File.ReadAllText(FixturePath())).RootElement.GetProperty("mobile");
     static readonly JsonElement Cases = Root.GetProperty("cases");
 
     public static IEnumerable<object[]> Names() => Cases.EnumerateArray().Select(c => new object[] { c.GetProperty("name").GetString()! });
