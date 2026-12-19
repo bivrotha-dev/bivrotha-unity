@@ -56,6 +56,27 @@ namespace Bivrotha.Unity
         Task<(int Status, string Body)> SendAsync(string method, string url, string? jsonBody);
     }
 
+    /// <summary>
+    /// An IRequester that can send extra headers (the visitor token). Requesters without it still work;
+    /// they just cannot carry X-Bivrotha-Visitor.
+    /// </summary>
+    public interface IHeaderRequester : IRequester
+    {
+        Task<(int Status, string Body)> SendAsync(string method, string url, string? jsonBody, IDictionary<string, string> headers);
+    }
+
+    /// <summary>
+    /// A refused edge call. <see cref="Code"/> is the edge's error code when it sent one, e.g. 403
+    /// "server_only" (a public key named a known user without a visitor token).
+    /// </summary>
+    public sealed class BivrothaException : InvalidOperationException
+    {
+        public int Status { get; }
+        public string? Code { get; }
+        public BivrothaException(string what, int status, string? code)
+            : base($"{what}: status {status}" + (code == null ? "" : $" {code}")) { Status = status; Code = code; }
+    }
+
     public sealed class BivrothaOptions
     {
         public string PropertyKey = "";
@@ -253,13 +274,32 @@ namespace Bivrotha.Unity
             return PostJsonAsync(Routes.LookalikeScore, b, "lookalikeScore");
         }
 
+        volatile string? visitorToken;
+
+        /// <summary>
+        /// Sets the visitor token (PRO-6) your server minted for this player's anonymous id with
+        /// POST /v1/visitor-tokens. It is sent as X-Bivrotha-Visitor on lookalike calls when the
+        /// Requester is an IHeaderRequester (UnityWebRequestRequester is). Null clears it.
+        /// </summary>
+        public void SetVisitorToken(string? token) => visitorToken = token;
+
         async Task<Dictionary<string, object?>> PostJsonAsync(string route, Dictionary<string, object?> fields, string what)
         {
             if (o.Requester == null) throw new InvalidOperationException($"{what}: no Requester configured");
             var body = fields.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
-            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{route}?k={K}", Json.Write(body))
+            var url = $"{endpoint}{route}?k={K}";
+            var t = visitorToken;
+            var (status, res) = await (t != null && o.Requester is IHeaderRequester hr
+                    ? hr.SendAsync("POST", url, Json.Write(body), new Dictionary<string, string> { ["X-Bivrotha-Visitor"] = t })
+                    : o.Requester.SendAsync("POST", url, Json.Write(body)))
                 .ConfigureAwait(false);
-            if (status < 200 || status >= 300) throw new InvalidOperationException($"{what}: status {status}");
+            if (status < 200 || status >= 300)
+            {
+                string? code = null;
+                try { if (JsonReader.Parse(res) is Dictionary<string, object?> m && m.TryGetValue("error", out var e)) code = e as string; }
+                catch (Exception) { } // not JSON: status only
+                throw new BivrothaException(what, status, code);
+            }
             return JsonReader.Parse(res) as Dictionary<string, object?> ?? new Dictionary<string, object?>();
         }
 

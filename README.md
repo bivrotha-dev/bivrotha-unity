@@ -86,6 +86,19 @@ required-reason APIs. On older Unity versions merge it into your app's manifest 
 | `MessagesAsync(limit)`, `MarkReadAsync(ids)` | `/v1/profiles/{subject}/messages[/read]` | in-app journey messages; analytics consent is enough |
 | `MaxAccountsPerDevice` (default 3) | | an account past the cap gets a fresh anonymous id |
 
+## Lookalikes
+
+```csharp
+var out1 = await client.LookalikeAsync(new Dictionary<string, object?> { ["localHour"] = 21 });
+client.SetVisitorToken(tokenFromYourServer); // rides in X-Bivrotha-Visitor (IHeaderRequester only)
+var s = await client.LookalikeScoreAsync("best_customers", new Dictionary<string, object?>
+    { ["subject"] = new Dictionary<string, object?> { ["accountId"] = "u_9" } });
+```
+
+A public key naming a known player without a valid visitor token throws `BivrothaException` with
+`Status == 403` and `Code == "server_only"`. `RecommendationsAsync` takes `candidates` with attributes
+and returns the edge's `removed` ({id, reason}) untouched.
+
 ## Compatibility and support
 
 - Feature support across every SDK: [SDK support matrix](SUPPORT-MATRIX.md). Every SDK runs the one shared conformance file (`sdk/conformance.json`, `testdata/conformance.json` in this repo): consent gating, batching, retries, UUIDv7 ids, purposes.

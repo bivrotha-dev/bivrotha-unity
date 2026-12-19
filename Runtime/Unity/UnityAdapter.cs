@@ -51,12 +51,16 @@ namespace Bivrotha.Unity
     }
 
     /// <summary>IRequester over UnityWebRequest (recommend POST, preferences PUT/DELETE).</summary>
-    public sealed class UnityWebRequestRequester : IRequester
+    public sealed class UnityWebRequestRequester : IHeaderRequester
     {
-        public Task<(int Status, string Body)> SendAsync(string method, string url, string? jsonBody)
+        public Task<(int Status, string Body)> SendAsync(string method, string url, string? jsonBody) =>
+            SendAsync(method, url, jsonBody, new Dictionary<string, string>());
+
+        public Task<(int Status, string Body)> SendAsync(string method, string url, string? jsonBody, IDictionary<string, string> headers)
         {
             var tcs = new TaskCompletionSource<(int, string)>();
             var req = new UnityWebRequest(url, method) { downloadHandler = new DownloadHandlerBuffer(), timeout = 10 };
+            foreach (var h in headers) req.SetRequestHeader(h.Key, h.Value);
             if (jsonBody != null)
             {
                 req.uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody));
