@@ -1,5 +1,6 @@
 #nullable enable
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using System.Threading.Tasks;
 using UnityEngine;
@@ -121,6 +122,8 @@ namespace Bivrotha.Unity
                 Requester = new UnityWebRequestRequester(),
                 Locale = Application.systemLanguage.ToString(),
                 AppId = string.IsNullOrEmpty(appId) ? Application.identifier : appId,
+                Context = HostContext(),
+                SessionTimeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes),
             });
             Session = new SessionTracker(Client) { Timeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes) };
             if (trackSessions) _ = Session.Start();
@@ -130,7 +133,39 @@ namespace Bivrotha.Unity
             if (!string.IsNullOrEmpty(Application.absoluteURL)) OnDeepLink(Application.absoluteURL);
         }
 
-        static void OnDeepLink(string url) => _ = Client?.OpenUrlAsync(url);
+        /// <summary>The engine's constants as the typed context (EV-21): platform, app, OS, device and screen; nothing personal.</summary>
+        static BivrothaAppContext HostContext()
+        {
+            var p = Application.platform;
+            var ios = p == RuntimePlatform.IPhonePlayer || p == RuntimePlatform.tvOS;
+            var android = p == RuntimePlatform.Android;
+            var handheld = ios || android;
+            var os = SystemInfo.operatingSystem ?? "";
+            // "iOS 17.4", "Android OS 15 / API-35 (...)": the version is the first token that starts with a digit
+            var version = os.Split(' ', '/').FirstOrDefault(t => t.Length > 0 && char.IsDigit(t[0])) ?? "";
+            return new BivrothaAppContext
+            {
+                Surface = ios ? "ios" : android ? "android" : "other",
+                AppName = Application.productName,
+                AppVersion = Application.version,
+                AppNamespace = Application.identifier,
+                InstallSource = Application.installMode.ToString().ToLowerInvariant(),
+                OsName = ios ? "iOS" : android ? "Android" : p.ToString(),
+                OsVersion = version,
+                DeviceModel = SystemInfo.deviceModel,
+                DeviceType = !handheld ? (SystemInfo.deviceType == DeviceType.Console ? "console" : "desktop")
+                    : Mathf.Min(UnityEngine.Screen.width, UnityEngine.Screen.height) / Mathf.Max(UnityEngine.Screen.dpi, 1f) >= 3.5f ? "tablet" : "mobile",
+                ScreenWidth = UnityEngine.Screen.width,
+                ScreenHeight = UnityEngine.Screen.height,
+                ScreenDensity = UnityEngine.Screen.dpi > 0 ? UnityEngine.Screen.dpi / 160.0 : 0,
+            };
+        }
+
+        static void OnDeepLink(string url)
+        {
+            Client?.SetCampaign(BivrothaClient.Attribution(url)); // context.campaign for the session's events
+            _ = Client?.OpenUrlAsync(url);
+        }
 
         void OnDestroy()
         {

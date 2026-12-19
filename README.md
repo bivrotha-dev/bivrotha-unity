@@ -47,6 +47,27 @@ await BivrothaBehaviour.Identify("account-123");
 The queue is flushed whenever the app is paused. Outside a MonoBehaviour, drive `SessionTracker`
 yourself (`Start`, `Pause`, `Resume`, `Quit`, `SceneLoaded`).
 
+## Context, session id, trace and batches
+
+Every event carries the typed `context` the edge accepts: `surface`, `app` (name, version, build,
+namespace, `installSource`), `os`, `device`, `screen` and, once known, `network` and `campaign`.
+`BivrothaBehaviour` fills it from `Application` and `SystemInfo`; in plain C# pass
+`BivrothaOptions.Context = new BivrothaAppContext { ... }`, call `SetNetworkType("wifi")` and
+`SetCampaign(BivrothaClient.Attribution(url))`. Never put personal data in it.
+
+`context.sessionId` is one id for a burst of events and rolls after `BivrothaOptions.SessionTimeout`
+(default 30 min) without an event. The property's `sessionTimeoutSeconds` (remote config, read by
+`RefreshConfigAsync`) overrides it. `BivrothaOptions.SessionId = () => id` sends your own id instead.
+
+`BivrothaOptions.Traceparent = () => "00-<trace>-<span>-01"` (or `TrackAsync(name, attrs, traceparent)`)
+attaches W3C trace context to the event; an invalid value is not sent.
+
+`BivrothaClient.EventIdFrom("orders", "shop-1", "o-1")` returns the same UUIDv5 in every SDK, so a fact
+reported twice is one event.
+
+Batches send the fields their events share once, in `defaults`, with one `sentAt` stamped when the
+batch is sent (the edge uses it to correct clock skew and keeps each `occurredAt`).
+
 ## Screens, deep links, push and flags
 
 ```csharp
