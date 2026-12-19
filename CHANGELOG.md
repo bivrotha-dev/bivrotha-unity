@@ -33,11 +33,13 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
   (dictionaries, untyped); covered by the shared conformance file.
 
 ## [0.3.0] - 2026-12-18
+
 ### Added
 
 - `FeaturesAsync`, `RecommendationsAsync` / `RecommendAsync`, `ProfileAsync`, preferences (`Get/Set/ClearPreferencesAsync`, via the new `IRequester` and `UnityWebRequestRequester`), and `MaxAccountsPerDevice` (shared-device cap, default 3).
 
 ### Added
+
 - Feature flags: `DecisionAsync`, `VariantAsync`, `SetPersonalization` and `Flags.Evaluate`
   (ruleset v2, local evaluation, `$exposure` deduped), pinned by `sdk/flags-v2-vectors.json`.
   Needs `BivrothaOptions.Fetcher` (`UnityWebRequestFetcher` in `BivrothaBehaviour`).
@@ -48,10 +50,12 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 ## [0.2.0] - 2026-12-17
 
 ### Added
+
 - `SessionTracker` and `BivrothaBehaviour` session/scene events: `session_start`, `session_end` (foreground duration), `scene_loaded`.
 - `Runtime/Plugins/iOS/PrivacyInfo.xcprivacy` App Store privacy manifest.
 
 ### Fixed
+
 - Events now carry `purposes: ["PURPOSE_ANALYTICS"]`. Without it the edge rejected every event with `400 invalid_envelope`, and because 4xx is permanent the queue dropped them: 0.1.0 delivered nothing.
 
 ## [0.1.0]
