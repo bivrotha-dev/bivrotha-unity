@@ -21,7 +21,10 @@ public class MobileConformanceTests
     static readonly JsonElement Root = JsonDocument.Parse(File.ReadAllText(FixturePath())).RootElement.GetProperty("mobile");
     static readonly JsonElement Cases = Root.GetProperty("cases");
 
-    public static IEnumerable<object[]> Names() => Cases.EnumerateArray().Select(c => new object[] { c.GetProperty("name").GetString()! });
+    // A case that `requires` an ability (for example "timer": a fake clock) is skipped: this runner has none.
+    public static IEnumerable<object[]> Names() => Cases.EnumerateArray()
+        .Where(c => !c.TryGetProperty("requires", out _))
+        .Select(c => new object[] { c.GetProperty("name").GetString()! });
 
     sealed class Mem : IStorage
     {
