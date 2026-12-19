@@ -4,6 +4,15 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Added
+
+- `BivrothaClient.EventIdFrom(namespace, ...parts)`: a deterministic event id (UUIDv5, EV-18) every SDK derives the same way, pinned by the shared `eventIdFrom` vectors.
+- Batch-level defaults (EV-20): a batch sends the fields its events share (`purposes`, `consentRef`, and the common keys of `subject`, `context` and `provenance`) once in `defaults`, plus one `sentAt` stamped when the batch is sent, never when queued. `BivrothaClient.ToWireBatch` builds the body; the stored queue keeps the long form, so queues written by older versions send unchanged.
+- W3C trace context (DX-107): `BivrothaOptions.Traceparent` (a function called once per event) and a `traceparent` argument on `TrackAsync`; a valid value is sent as the event's top-level `traceparent`, an invalid or throwing one is not sent (`BivrothaClient.ValidTraceparent`).
+- Typed app context (EV-21): `BivrothaOptions.Context` (`BivrothaAppContext`) sends `context.surface`, `app` (with `installSource`), `os`, `device` and `screen`; `SetNetworkType` sends `context.network`, `SetCampaign` (deep links, set by `BivrothaBehaviour`) sends `context.campaign`. `BivrothaBehaviour` fills the context from `Application` and `SystemInfo`. No personal data.
+- Session id (EV-22): every event carries `context.sessionId`, rolled after `BivrothaOptions.SessionTimeout` (30 min) without an event; the property's `sessionTimeoutSeconds` from the remote config (60 to 86400) overrides it, and `BivrothaOptions.SessionId` hands in the host's own id.
+- `BivrothaOptions.AppId` (the `appId` field on `BivrothaBehaviour`, default `Application.identifier`). Every request to the edge carries it as `X-Bivrotha-App`, so a public source that lists app ids accepts the app (EV-70). New `IHeaderTransport` and `IHeaderFetcher` interfaces carry it; the UnityWebRequest adapters implement them, custom ones that do not send no header.
+
 ### Changed
 
 - A secret key (`bvk_`) or management token (`bvpat_`) passed as the property key throws `BivrothaException` with code `secret_key_in_client`; a key that does not start with `bvp_` logs one warning, `propertyKey should start with bvp_`. The key is never printed. Docs and examples spell the keys `bvp_...` (public), `bvk_...` (secret) and `bvpat_...` (management).
@@ -24,11 +33,13 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
   (dictionaries, untyped); covered by the shared conformance file.
 
 ## [0.3.0] - 2026-12-18
+
 ### Added
 
 - `FeaturesAsync`, `RecommendationsAsync` / `RecommendAsync`, `ProfileAsync`, preferences (`Get/Set/ClearPreferencesAsync`, via the new `IRequester` and `UnityWebRequestRequester`), and `MaxAccountsPerDevice` (shared-device cap, default 3).
 
 ### Added
+
 - Feature flags: `DecisionAsync`, `VariantAsync`, `SetPersonalization` and `Flags.Evaluate`
   (ruleset v2, local evaluation, `$exposure` deduped), pinned by `sdk/flags-v2-vectors.json`.
   Needs `BivrothaOptions.Fetcher` (`UnityWebRequestFetcher` in `BivrothaBehaviour`).
@@ -39,10 +50,12 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 ## [0.2.0] - 2026-12-17
 
 ### Added
+
 - `SessionTracker` and `BivrothaBehaviour` session/scene events: `session_start`, `session_end` (foreground duration), `scene_loaded`.
 - `Runtime/Plugins/iOS/PrivacyInfo.xcprivacy` App Store privacy manifest.
 
 ### Fixed
+
 - Events now carry `purposes: ["PURPOSE_ANALYTICS"]`. Without it the edge rejected every event with `400 invalid_envelope`, and because 4xx is permanent the queue dropped them: 0.1.0 delivered nothing.
 
 ## [0.1.0]

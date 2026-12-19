@@ -45,6 +45,18 @@ namespace Bivrotha.Unity
         Task<TransportAnswer> SendAsync(string url, string jsonBody);
     }
 
+    /// <summary>An ITransport that can send extra headers (the app id). Others still work but cannot carry X-Bivrotha-App.</summary>
+    public interface IHeaderTransport : ITransport
+    {
+        Task<int> PostAsync(string url, string jsonBody, IDictionary<string, string> headers);
+    }
+
+    /// <summary>An IBodyTransport that also sends extra headers (the app id): the batch send carries X-Bivrotha-App and still reads the answer.</summary>
+    public interface IHeaderBodyTransport : IBodyTransport, IHeaderTransport
+    {
+        Task<TransportAnswer> SendAsync(string url, string jsonBody, IDictionary<string, string> headers);
+    }
+
     /// <summary>One file per key in a directory (use Application.persistentDataPath in Unity).</summary>
     public sealed class FileStorage : IStorage
     {
@@ -66,6 +78,12 @@ namespace Bivrotha.Unity
     public interface IFetcher
     {
         Task<(int Status, string Body)> GetAsync(string url);
+    }
+
+    /// <summary>An IFetcher that can send extra headers (the app id). Others still work but cannot carry X-Bivrotha-App.</summary>
+    public interface IHeaderFetcher : IFetcher
+    {
+        Task<(int Status, string Body)> GetAsync(string url, IDictionary<string, string> headers);
     }
 
     /// <summary>Any-method request with an optional JSON body (recommend, preferences).</summary>
@@ -143,6 +161,39 @@ namespace Bivrotha.Unity
         public int MaxQueue = 500;
         public string? Locale;
         public Func<DateTimeOffset>? Now;
+        /// <summary>
+        /// The app's bundle id or package name (Application.identifier in Unity; BivrothaBehaviour fills it in).
+        /// Sent as X-Bivrotha-App on every request (EV-70) when the Transport, Fetcher and Requester
+        /// are IHeaderTransport, IHeaderFetcher and IHeaderRequester (the UnityWebRequest ones are).
+        /// </summary>
+        public string? AppId;
+        /// <summary>The typed app context events carry (EV-21). BivrothaBehaviour fills it from the engine; never put personal data in it.</summary>
+        public BivrothaAppContext? Context;
+        /// <summary>The host app's own session id, sent as context.sessionId as given. Null: the SDK rolls its own (EV-22).</summary>
+        public Func<string>? SessionId;
+        /// <summary>Inactivity after which events get a new session id. The property's sessionTimeoutSeconds (sdk-config) overrides it.</summary>
+        public TimeSpan SessionTimeout = TimeSpan.FromMinutes(30);
+        /// <summary>Returns the W3C traceparent for the event being tracked (your tracer's active span), or null. Asked once per event; an invalid value is not sent (DX-107).</summary>
+        public Func<string?>? Traceparent;
+    }
+
+    /// <summary>
+    /// The typed context of every event (context.surface, app, os, device, screen, network, campaign).
+    /// Empty fields are left out. The wire names are the edge's closed Context message: nothing else is sent.
+    /// </summary>
+    public sealed class BivrothaAppContext
+    {
+        /// <summary>ios, android or other.</summary>
+        public string? Surface;
+        public string? AppName, AppVersion, AppBuild, AppNamespace;
+        /// <summary>Where the app was installed from (a store name); never a user id.</summary>
+        public string? InstallSource;
+        public string? OsName, OsVersion;
+        public string? DeviceModel, DeviceManufacturer;
+        /// <summary>mobile, tablet, desktop or console.</summary>
+        public string? DeviceType;
+        public int ScreenWidth, ScreenHeight;
+        public double ScreenDensity;
     }
 
     /// <summary>
@@ -170,6 +221,11 @@ namespace Bivrotha.Unity
         Dictionary<string, Flag>? flagDoc;
         string? flagEnv;
         readonly HashSet<string> exposed = new HashSet<string>();
+        int? remoteSessionTimeout;
+        string? sessionId;
+        DateTimeOffset sessionAt;
+        string? networkType;
+        Dictionary<string, object?>? campaign;
 
         public BivrothaClient(BivrothaOptions options)
         {
@@ -215,10 +271,11 @@ namespace Bivrotha.Unity
             if (s == ConsentStatus.Denied) lock (gate) mem.Clear();
         }
 
-        public async Task TrackAsync(string name, IDictionary<string, object?>? attrs = null)
+        /// <param name="traceparent">This event's W3C traceparent; wins over <see cref="BivrothaOptions.Traceparent"/>. An invalid one is not sent.</param>
+        public async Task TrackAsync(string name, IDictionary<string, object?>? attrs = null, string? traceparent = null)
         {
             if (Consent == ConsentStatus.Denied || killed) return; // kill switch: not even held
-            var e = Make(name, attrs);
+            var e = Make(name, attrs, traceparent);
             int count;
             lock (gate)
             {
@@ -256,6 +313,19 @@ namespace Bivrotha.Unity
             if (granted) o.Storage.Set(AccKey, string.Join("\n", list));
         }
 
+        /// <summary>Sets context.network.type: wifi, cellular, ethernet, offline or other (null: not known). Anything else is sent as other.</summary>
+        public void SetNetworkType(string? type) =>
+            networkType = string.IsNullOrEmpty(type) ? null : (type == "wifi" || type == "cellular" || type == "ethernet" || type == "offline" ? type : "other");
+
+        /// <summary>The campaign of a deep link or install referrer (the utm_* of <see cref="Attribution"/>), sent as context.campaign until the session rolls. A later one replaces it.</summary>
+        public void SetCampaign(IDictionary<string, object?> attrs)
+        {
+            var c = new Dictionary<string, object?>();
+            foreach (var (dst, src) in new[] { ("source", "utm_source"), ("medium", "utm_medium"), ("name", "utm_campaign"), ("term", "utm_term"), ("content", "utm_content") })
+                if (attrs.TryGetValue(src, out var v) && v is string sv && sv.Length > 0) c[dst] = sv.Length > 128 ? sv.Substring(0, 128) : sv;
+            if (c.Count > 0) campaign = c;
+        }
+
         string SubjectId => accountId ?? anon;
         string K => Uri.EscapeDataString(o.PropertyKey);
         bool CanPersonalize => Consent == ConsentStatus.Granted && personalizationOn;
@@ -267,7 +337,7 @@ namespace Bivrotha.Unity
             if (!CanPersonalize || o.Fetcher == null) return out_;
             var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/features?k={K}&purpose=personalization"
                 + string.Concat(patterns.Select(p => "&keys=" + Uri.EscapeDataString(p)));
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"features: status {status}");
             var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
             if (doc == null || !(doc.TryGetValue("features", out var fs) && fs is List<object?> list)) return out_;
@@ -297,7 +367,7 @@ namespace Bivrotha.Unity
                 return new Dictionary<string, object?> { ["fallback"] = "no_consent", ["items"] = new List<object?>() };
             var b = Copy(body);
             if (personalizationOn) b["subject"] = SubjectId;
-            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{Routes.Recommend}?k={K}", Json.Write(b))
+            var (status, res) = await SendWire(o.Requester, "POST", $"{endpoint}{Routes.Recommend}?k={K}", Json.Write(b))
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"recommend: status {status}");
             return JsonReader.Parse(res) as Dictionary<string, object?> ?? Copy(null);
@@ -335,15 +405,38 @@ namespace Bivrotha.Unity
         /// </summary>
         public void SetVisitorToken(string? token) => visitorToken = token;
 
+        Dictionary<string, string> Headers(string? visitor = null)
+        {
+            var h = new Dictionary<string, string>();
+            if (!string.IsNullOrEmpty(o.AppId)) h["X-Bivrotha-App"] = o.AppId!;
+            if (visitor != null) h["X-Bivrotha-Visitor"] = visitor;
+            return h;
+        }
+
+        Task<int> PostWire(string url, string body)
+        {
+            var h = Headers();
+            return h.Count > 0 && o.Transport is IHeaderTransport ht ? ht.PostAsync(url, body, h) : o.Transport.PostAsync(url, body);
+        }
+
+        Task<(int Status, string Body)> GetWire(IFetcher f, string url)
+        {
+            var h = Headers();
+            return h.Count > 0 && f is IHeaderFetcher hf ? hf.GetAsync(url, h) : f.GetAsync(url);
+        }
+
+        Task<(int Status, string Body)> SendWire(IRequester r, string method, string url, string? body, string? visitor = null)
+        {
+            var h = Headers(visitor);
+            return h.Count > 0 && r is IHeaderRequester hr ? hr.SendAsync(method, url, body, h) : r.SendAsync(method, url, body);
+        }
+
         async Task<Dictionary<string, object?>> PostJsonAsync(string route, Dictionary<string, object?> fields, string what)
         {
             if (o.Requester == null) throw new InvalidOperationException($"{what}: no Requester configured");
             var body = fields.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
             var url = $"{endpoint}{route}?k={K}";
-            var t = visitorToken;
-            var (status, res) = await (t != null && o.Requester is IHeaderRequester hr
-                    ? hr.SendAsync("POST", url, Json.Write(body), new Dictionary<string, string> { ["X-Bivrotha-Visitor"] = t })
-                    : o.Requester.SendAsync("POST", url, Json.Write(body)))
+            var (status, res) = await SendWire(o.Requester, "POST", url, Json.Write(body), visitorToken)
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300)
             {
@@ -377,7 +470,7 @@ namespace Bivrotha.Unity
             if (include != null && include.Count > 0) url += "&include=" + Uri.EscapeDataString(string.Join(",", include));
             if (keys != null && keys.Count > 0) url += "&keys=" + Uri.EscapeDataString(string.Join(",", keys));
             if (explain) url += "&explain=1";
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"profile: status {status}");
             return JsonReader.Parse(body) as Dictionary<string, object?>;
         }
@@ -396,7 +489,7 @@ namespace Bivrotha.Unity
         {
             if (Consent != ConsentStatus.Granted || o.Requester == null) return null;
             var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/preferences?k={K}";
-            var (status, res) = await o.Requester.SendAsync(method, url, body).ConfigureAwait(false);
+            var (status, res) = await SendWire(o.Requester, method, url, body).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"preferences: status {status}");
             return JsonReader.Parse(res) as Dictionary<string, object?>;
         }
@@ -409,7 +502,7 @@ namespace Bivrotha.Unity
         {
             if (Consent != ConsentStatus.Granted || o.Fetcher == null) return new List<Dictionary<string, object?>>();
             var url = $"{endpoint}{MsgPath()}?k={K}" + (limit.HasValue ? $"&limit={limit.Value}" : "");
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
             var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
             return doc != null && doc.TryGetValue("messages", out var m) && m is List<object?> list
@@ -422,7 +515,7 @@ namespace Bivrotha.Unity
         {
             if (Consent != ConsentStatus.Granted || o.Requester == null || ids.Count == 0) return 0;
             var body = Json.Write(new Dictionary<string, object?> { ["ids"] = ids.Take(100).ToList() });
-            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{MsgPath()}/read?k={K}", body)
+            var (status, res) = await SendWire(o.Requester, "POST", $"{endpoint}{MsgPath()}/read?k={K}", body)
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
             return JsonReader.Parse(res) is Dictionary<string, object?> d && d.TryGetValue("read", out var n) && n is double x
@@ -513,7 +606,7 @@ namespace Bivrotha.Unity
                 try
                 {
                     var url = $"{endpoint}{Routes.Flags}?k={Uri.EscapeDataString(o.PropertyKey)}";
-                    var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+                    var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
                     if (status < 200 || status >= 300) return miss;
                     var parsed = Flags.ParseDoc(body);
                     flagEnv = parsed.Environment;
@@ -547,12 +640,14 @@ namespace Bivrotha.Unity
         {
             if (o.Fetcher == null) throw new InvalidOperationException("Fetcher is required");
             var url = $"{endpoint}{Routes.SdkConfig}?k={Uri.EscapeDataString(o.PropertyKey)}";
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300)
                 throw new InvalidOperationException($"sdk-config: status {status}");
             var cfg = JsonReader.Parse(body) as Dictionary<string, object?> ?? Copy(null);
             killed = cfg.TryGetValue("enabled", out var en) && en is false;
             remoteCap = cfg.TryGetValue("maxAccountsPerDevice", out var cap) && cap is double c ? (int)c : (int?)null;
+            // the property's session timeout (event policy, 60 to 86400 s) wins over the option, so client and engine agree
+            remoteSessionTimeout = cfg.TryGetValue("sessionTimeoutSeconds", out var st) && st is double sd && sd >= 60 && sd <= 86400 ? (int)sd : (int?)null;
             if (killed) { lock (gate) mem.Clear(); o.Storage.Remove(QKey); }
             return cfg;
         }
@@ -563,6 +658,8 @@ namespace Bivrotha.Unity
             flagDoc = null;
             exposed.Clear();
             accountId = null;
+            sessionId = null;
+            campaign = null;
             anon = Uuid.V7(DateTimeOffset.UtcNow);
             lock (gate) mem.Clear();
             o.Storage.Remove(QKey);
@@ -607,9 +704,11 @@ namespace Bivrotha.Unity
         async Task<TransportAnswer> PostAsync(List<string> events)
         {
             var url = $"{endpoint}{Routes.Batch}?k={Uri.EscapeDataString(o.PropertyKey)}";
-            var body = "{\"events\":[" + string.Join(",", events) + "]}";
+            var body = ToWireBatch(events, Now());
+            var h = Headers();
+            if (h.Count > 0 && o.Transport is IHeaderBodyTransport hbt) return await hbt.SendAsync(url, body, h).ConfigureAwait(false);
             if (o.Transport is IBodyTransport bt) return await bt.SendAsync(url, body).ConfigureAwait(false);
-            return new TransportAnswer(await o.Transport.PostAsync(url, body).ConfigureAwait(false));
+            return new TransportAnswer(await PostWire(url, body).ConfigureAwait(false));
         }
 
         List<string> Load() =>
@@ -617,7 +716,144 @@ namespace Bivrotha.Unity
 
         void Save(List<string> q) => o.Storage.Set(QKey, string.Join("\n", q));
 
-        string Make(string name, IDictionary<string, object?>? attrs)
+        /// <summary>The session id events carry: the host's own, else a new one after the timeout without an event (EV-22).</summary>
+        string TouchSession(DateTimeOffset now)
+        {
+            if (o.SessionId != null) { try { var h = o.SessionId(); if (!string.IsNullOrEmpty(h)) return h; } catch (Exception) { } }
+            lock (gate)
+            {
+                var timeout = remoteSessionTimeout is int s ? TimeSpan.FromSeconds(s) : o.SessionTimeout;
+                if (sessionId == null || now - sessionAt > timeout)
+                {
+                    if (sessionId != null) campaign = null; // a new session starts without the old one's campaign
+                    sessionId = Uuid.V7(now);
+                }
+                sessionAt = now;
+                return sessionId;
+            }
+        }
+
+        /// <summary>The typed context (EV-21): the closed set of keys the edge accepts.</summary>
+        Dictionary<string, object?> BuildContext(string name, DateTimeOffset now)
+        {
+            var context = new Dictionary<string, object?>();
+            if (o.Locale != null) context["locale"] = o.Locale;
+            var c = o.Context;
+            if (c != null)
+            {
+                if (!string.IsNullOrEmpty(c.Surface)) context["surface"] = c.Surface;
+                var app = new Dictionary<string, object?>();
+                Put(app, "name", c.AppName); Put(app, "version", c.AppVersion); Put(app, "build", c.AppBuild);
+                Put(app, "namespace", c.AppNamespace); Put(app, "installSource", c.InstallSource);
+                if (app.Count > 0) context["app"] = app;
+                var os = new Dictionary<string, object?>();
+                Put(os, "name", c.OsName); Put(os, "version", c.OsVersion);
+                if (os.Count > 0) context["os"] = os;
+                var dev = new Dictionary<string, object?>();
+                Put(dev, "model", c.DeviceModel); Put(dev, "manufacturer", c.DeviceManufacturer); Put(dev, "type", c.DeviceType);
+                if (dev.Count > 0) context["device"] = dev;
+            }
+            if (networkType != null) context["network"] = new Dictionary<string, object?> { ["type"] = networkType };
+            if (name == "consent.revoke") return context; // the revoke notice carries no session, screen or campaign
+            context["sessionId"] = TouchSession(now);
+            var scr = new Dictionary<string, object?>();
+            if (c != null && c.ScreenWidth > 0 && c.ScreenHeight > 0) { scr["width"] = c.ScreenWidth; scr["height"] = c.ScreenHeight; }
+            if (c != null && c.ScreenDensity > 0) scr["density"] = c.ScreenDensity;
+            Put(scr, "name", screenName);
+            if (scr.Count > 0) context["screen"] = scr;
+            if (campaign != null) context["campaign"] = campaign;
+            return context;
+        }
+
+        static void Put(Dictionary<string, object?> d, string k, string? v) { if (!string.IsNullOrEmpty(v)) d[k] = v; }
+
+        /// <summary>The traceparent when it is valid W3C trace context (lowercase hex, version not ff, ids not all zero), else null (DX-107).</summary>
+        public static string? ValidTraceparent(string? v)
+        {
+            if (v == null || v.Length != 55 || v[2] != '-' || v[35] != '-' || v[52] != '-' || v.StartsWith("ff-", StringComparison.Ordinal)) return null;
+            for (var i = 0; i < v.Length; i++)
+            {
+                if (i == 2 || i == 35 || i == 52) continue;
+                if (!((v[i] >= '0' && v[i] <= '9') || (v[i] >= 'a' && v[i] <= 'f'))) return null;
+            }
+            if (v.Substring(3, 32).Trim('0').Length == 0 || v.Substring(36, 16).Trim('0').Length == 0) return null;
+            return v;
+        }
+
+        /// <summary>
+        /// The body of one POST /v1/batch (EV-20): fields every event shares go once in "defaults" (a single event hoists
+        /// nothing) with one "sentAt", the clock when the batch is sent, never when an event was queued, so the edge can
+        /// remove clock skew from each occurredAt. Queued events stay in the long form, so a queue written by an older
+        /// SDK sends the same way.
+        /// </summary>
+        public static string ToWireBatch(IList<string> events, DateTimeOffset sentAt)
+        {
+            var evs = events.Select(e => JsonReader.Parse(e) as Dictionary<string, object?> ?? new Dictionary<string, object?>()).ToList();
+            var defaults = new Dictionary<string, object?> { ["sentAt"] = sentAt.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture) };
+            if (evs.Count >= 2)
+            {
+                foreach (var key in new[] { "purposes", "consentRef" })
+                {
+                    if (!evs[0].TryGetValue(key, out var first) || first == null) continue;
+                    var js = Json.Write(first);
+                    if (!evs.All(e => e.TryGetValue(key, out var v) && Json.Write(v) == js)) continue;
+                    defaults[key] = first;
+                    foreach (var e in evs) e.Remove(key);
+                }
+                foreach (var key in new[] { "context", "subject", "provenance" })
+                {
+                    if (!(evs[0].TryGetValue(key, out var f) && f is Dictionary<string, object?> fd)) continue;
+                    if (!evs.All(e => e.TryGetValue(key, out var v) && v is Dictionary<string, object?>)) continue;
+                    var shared = new Dictionary<string, object?>();
+                    foreach (var kv in fd)
+                    {
+                        var js = Json.Write(kv.Value);
+                        if (evs.All(e => ((Dictionary<string, object?>)e[key]!).TryGetValue(kv.Key, out var v) && Json.Write(v) == js)) shared[kv.Key] = kv.Value;
+                    }
+                    if (shared.Count == 0) continue;
+                    defaults[key] = shared;
+                    foreach (var e in evs)
+                    {
+                        var rest = (Dictionary<string, object?>)e[key]!;
+                        foreach (var sk in shared.Keys) rest.Remove(sk);
+                        if (rest.Count == 0) e.Remove(key);
+                    }
+                }
+            }
+            return Json.Write(new Dictionary<string, object?> { ["events"] = evs, ["defaults"] = defaults });
+        }
+
+        /// <summary>
+        /// A deterministic event id (EV-18): a UUIDv5 whose namespace is UUIDv5(DNS namespace, <paramref name="ns"/>) and whose
+        /// name is <paramref name="parts"/> joined with U+001F, as UTF-8. Use the ids of the fact itself as the parts, so every
+        /// system that reports the fact derives the same id. Parts must not contain U+001F.
+        /// </summary>
+        public static string EventIdFrom(string ns, params string[] parts)
+        {
+            if (string.IsNullOrEmpty(ns)) throw new ArgumentException("namespace must be a non-empty string", nameof(ns));
+            var dns = new byte[] { 0x6b, 0xa7, 0xb8, 0x10, 0x9d, 0xad, 0x11, 0xd1, 0x80, 0xb4, 0x00, 0xc0, 0x4f, 0xd4, 0x30, 0xc8 };
+            var id = Uuid5(Uuid5(dns, ns), string.Join("\u001f", parts));
+            var h = string.Concat(id.Select(x => x.ToString("x2")));
+            return $"{h.Substring(0, 8)}-{h.Substring(8, 4)}-{h.Substring(12, 4)}-{h.Substring(16, 4)}-{h.Substring(20)}";
+        }
+
+        // RFC 4122 name-based UUID, version 5: SHA-1 of the namespace bytes followed by the name.
+        static byte[] Uuid5(byte[] ns, string name)
+        {
+            var nm = Encoding.UTF8.GetBytes(name);
+            var buf = new byte[16 + nm.Length];
+            Buffer.BlockCopy(ns, 0, buf, 0, 16);
+            Buffer.BlockCopy(nm, 0, buf, 16, nm.Length);
+            byte[] hash;
+            using (var sha = System.Security.Cryptography.SHA1.Create()) hash = sha.ComputeHash(buf);
+            var id = new byte[16];
+            Buffer.BlockCopy(hash, 0, id, 0, 16);
+            id[6] = (byte)((id[6] & 0x0f) | 0x50);
+            id[8] = (byte)((id[8] & 0x3f) | 0x80);
+            return id;
+        }
+
+        string Make(string name, IDictionary<string, object?>? attrs, string? traceparent = null)
         {
             var now = o.Now?.Invoke() ?? DateTimeOffset.UtcNow;
             var subject = new Dictionary<string, object?> { ["propertyIdScoped"] = anon };
@@ -628,11 +864,13 @@ namespace Bivrotha.Unity
                 attrs = Copy(attrs);
                 attrs["$group_id"] = groupId;
             }
-            var context = new Dictionary<string, object?>();
-            if (o.Locale != null) context["locale"] = o.Locale;
-            return Json.Write(new Dictionary<string, object?>
+            var context = BuildContext(name, now);
+            // a per-event traceparent wins over the app's; a throwing option sends none, and the event is still sent
+            string? tp = null;
+            try { tp = ValidTraceparent(traceparent ?? o.Traceparent?.Invoke()); } catch (Exception) { }
+            var ev = new Dictionary<string, object?>
             {
-                ["eventId"] = Uuid.V7(now), ["eventName"] = name, ["schemaVersion"] = 1,
+                ["eventId"] = Uuid.V7(now), ["eventName"] = name,
                 ["occurredAt"] = now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
                 ["subject"] = subject,
                 // the edge rejects events without a purpose; events only leave after analytics consent
@@ -641,7 +879,9 @@ namespace Bivrotha.Unity
                 ["context"] = context,
                 ["attributes"] = attrs ?? new Dictionary<string, object?>(),
                 ["provenance"] = new Dictionary<string, object?> { ["sdk"] = "bivrotha-unity", ["sdkVersion"] = SdkVersion },
-            });
+            };
+            if (tp != null) ev["traceparent"] = tp;
+            return Json.Write(ev);
         }
     }
 
