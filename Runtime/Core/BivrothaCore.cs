@@ -27,6 +27,24 @@ namespace Bivrotha.Unity
         Task<int> PostAsync(string url, string jsonBody);
     }
 
+    /// <summary>What a batch send got back: the status, and the body and Retry-After header when the transport reads them.</summary>
+    public readonly struct TransportAnswer
+    {
+        public int Status { get; }
+        public string Body { get; }
+        public string? RetryAfterHeader { get; }
+        public TransportAnswer(int status, string body = "", string? retryAfterHeader = null) { Status = status; Body = body; RetryAfterHeader = retryAfterHeader; }
+    }
+
+    /// <summary>
+    /// An ITransport that also returns the answer body and Retry-After header, so the retry loop can
+    /// follow the body's retryable and retryAfter. A plain ITransport still works: the status alone decides.
+    /// </summary>
+    public interface IBodyTransport : ITransport
+    {
+        Task<TransportAnswer> SendAsync(string url, string jsonBody);
+    }
+
     /// <summary>One file per key in a directory (use Application.persistentDataPath in Unity).</summary>
     public sealed class FileStorage : IStorage
     {
@@ -73,8 +91,36 @@ namespace Bivrotha.Unity
     {
         public int Status { get; }
         public string? Code { get; }
-        public BivrothaException(string what, int status, string? code)
-            : base($"{what}: status {status}" + (code == null ? "" : $" {code}")) { Status = status; Code = code; }
+        /// <summary>The body's own answer, else true for 408, 429 and 5xx.</summary>
+        public bool Retryable { get; }
+        /// <summary>Seconds to wait: the body's retryAfter, else the Retry-After header; null when neither.</summary>
+        public int? RetryAfter { get; }
+        public BivrothaException(string what, int status, string? code, bool? retryable = null, int? retryAfter = null)
+            : base($"{what}: status {status}" + (code == null ? "" : $" {code}"))
+        {
+            Status = status; Code = code; RetryAfter = retryAfter;
+            Retryable = retryable ?? (status == 408 || status == 429 || status >= 500);
+        }
+
+        /// <summary>The error for a non-2xx answer; body is the raw response text (non-JSON text is fine).</summary>
+        public static BivrothaException From(string what, int status, string body, string? retryAfterHeader = null)
+        {
+            string? code = null;
+            bool? retryable = null;
+            int? wait = null;
+            try
+            {
+                if (JsonReader.Parse(body) is Dictionary<string, object?> m)
+                {
+                    if (m.TryGetValue("error", out var e)) code = e as string;
+                    if (m.TryGetValue("retryable", out var r) && r is bool b) retryable = b;
+                    if (m.TryGetValue("retryAfter", out var w) && w is double d && d > 0) wait = (int)d;
+                }
+            }
+            catch (Exception) { } // not JSON: the status decides
+            if (wait == null && int.TryParse(retryAfterHeader?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var h) && h > 0) wait = h;
+            return new BivrothaException(what, status, code, retryable, wait);
+        }
     }
 
     public sealed class BivrothaOptions
@@ -118,6 +164,7 @@ namespace Bivrotha.Unity
         string anon = Uuid.V7(DateTimeOffset.UtcNow);
         string? accountId;
         bool sending;
+        DateTimeOffset retryNotBefore = DateTimeOffset.MinValue;
         string? screenName, groupId;
         bool killed, personalizationOn;
         Dictionary<string, Flag>? flagDoc;
@@ -295,10 +342,7 @@ namespace Bivrotha.Unity
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300)
             {
-                string? code = null;
-                try { if (JsonReader.Parse(res) is Dictionary<string, object?> m && m.TryGetValue("error", out var e)) code = e as string; }
-                catch (Exception) { } // not JSON: status only
-                throw new BivrothaException(what, status, code);
+                throw BivrothaException.From(what, status, res);
             }
             return JsonReader.Parse(res) as Dictionary<string, object?> ?? new Dictionary<string, object?>();
         }
@@ -523,7 +567,8 @@ namespace Bivrotha.Unity
         /// <summary>Sends queued batches until empty or a transient failure; at-least-once, eventId dedupes.</summary>
         public async Task FlushAsync()
         {
-            lock (gate) { if (Consent != ConsentStatus.Granted || sending) return; sending = true; }
+            // retryNotBefore: the server asked for a wait (Retry-After / retryAfter); nothing leaves before it passes
+            lock (gate) { if (Consent != ConsentStatus.Granted || sending || Now() < retryNotBefore) return; sending = true; }
             try
             {
                 for (;;)
@@ -531,21 +576,36 @@ namespace Bivrotha.Unity
                     List<string> batch;
                     lock (gate) batch = Load().Take(o.BatchSize).ToList();
                     if (batch.Count == 0) return;
-                    int status;
-                    try { status = await PostAsync(batch).ConfigureAwait(false); }
+                    TransportAnswer ans;
+                    try { ans = await PostAsync(batch).ConfigureAwait(false); }
                     catch { return; } // offline: keep on disk, retry on next flush
-                    var permanent = status >= 400 && status < 500 && status != 408 && status != 429;
-                    if ((status < 200 || status >= 300) && !permanent) return;
-                    lock (gate) Save(Load().Skip(batch.Count).ToList());
+                    if (ans.Status < 200 || ans.Status >= 300)
+                    {
+                        // An answer that is not retryable (the body says so; else a 4xx other than 408/429) is permanent: drop it.
+                        var err = BivrothaException.From("send", ans.Status, ans.Body, ans.RetryAfterHeader);
+                        if (ans.Status < 400 || err.Retryable)
+                        {
+                            if (err.RetryAfter is int w) lock (gate) retryNotBefore = Now().AddSeconds(w);
+                            return;
+                        }
+                    }
+                    lock (gate) { retryNotBefore = DateTimeOffset.MinValue; Save(Load().Skip(batch.Count).ToList()); }
                 }
             }
             finally { lock (gate) sending = false; }
         }
 
+        DateTimeOffset Now() => o.Now?.Invoke() ?? DateTimeOffset.UtcNow;
+
         void Trim(List<string> q) { if (q.Count > o.MaxQueue) q.RemoveRange(0, q.Count - o.MaxQueue); }
 
-        Task<int> PostAsync(List<string> events) =>
-            o.Transport.PostAsync($"{endpoint}{Routes.Batch}?k={Uri.EscapeDataString(o.PropertyKey)}", "{\"events\":[" + string.Join(",", events) + "]}");
+        async Task<TransportAnswer> PostAsync(List<string> events)
+        {
+            var url = $"{endpoint}{Routes.Batch}?k={Uri.EscapeDataString(o.PropertyKey)}";
+            var body = "{\"events\":[" + string.Join(",", events) + "]}";
+            if (o.Transport is IBodyTransport bt) return await bt.SendAsync(url, body).ConfigureAwait(false);
+            return new TransportAnswer(await o.Transport.PostAsync(url, body).ConfigureAwait(false));
+        }
 
         List<string> Load() =>
             (o.Storage.Get(QKey) ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
