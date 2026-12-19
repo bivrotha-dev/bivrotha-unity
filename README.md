@@ -85,6 +85,7 @@ required-reason APIs. On older Unity versions merge it into your app's manifest 
 | `Get/Set/ClearPreferencesAsync` | `/v1/profiles/{subject}/preferences` | analytics consent is enough |
 | `MessagesAsync(limit)`, `MarkReadAsync(ids)` | `/v1/profiles/{subject}/messages[/read]` | in-app journey messages; analytics consent is enough |
 | `MaxAccountsPerDevice` (default 3) | | an account past the cap gets a fresh anonymous id |
+| `AppId` (default `Application.identifier`) | | sent as `X-Bivrotha-App` on every request; a public source that lists app ids accepts the app |
 
 ## Lookalikes
 

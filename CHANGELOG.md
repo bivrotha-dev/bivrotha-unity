@@ -4,6 +4,10 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ## [Unreleased]
 
+### Added
+
+- `BivrothaOptions.AppId` (the `appId` field on `BivrothaBehaviour`, default `Application.identifier`). Every request to the edge carries it as `X-Bivrotha-App`, so a public source that lists app ids accepts the app (EV-70). New `IHeaderTransport` and `IHeaderFetcher` interfaces carry it; the UnityWebRequest adapters implement them, custom ones that do not send no header.
+
 ### Changed
 
 - A secret key (`bvk_`) or management token (`bvpat_`) passed as the property key throws `BivrothaException` with code `secret_key_in_client`; a key that does not start with `bvp_` logs one warning, `propertyKey should start with bvp_`. The key is never printed. Docs and examples spell the keys `bvp_...` (public), `bvk_...` (secret) and `bvpat_...` (management).
