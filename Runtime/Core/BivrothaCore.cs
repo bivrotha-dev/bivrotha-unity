@@ -106,7 +106,7 @@ namespace Bivrotha.Unity
     /// </summary>
     public sealed class BivrothaClient
     {
-        public const string SdkVersion = "0.3.0";
+        public const string SdkVersion = "0.4.0";
         const string QKey = "bvr_q", AKey = "bvr_aid", PzKey = "bvr_pz", AccKey = "bvr_acc";
         int? remoteCap;
 
