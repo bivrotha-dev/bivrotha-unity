@@ -9,9 +9,11 @@ using UnityEngine.SceneManagement;
 namespace Bivrotha.Unity
 {
     /// <summary>ITransport over UnityWebRequest. Network errors throw, so events stay queued.</summary>
-    public sealed class UnityWebRequestTransport : ITransport
+    public sealed class UnityWebRequestTransport : IHeaderTransport
     {
-        public Task<int> PostAsync(string url, string jsonBody)
+        public Task<int> PostAsync(string url, string jsonBody) => PostAsync(url, jsonBody, new Dictionary<string, string>());
+
+        public Task<int> PostAsync(string url, string jsonBody, IDictionary<string, string> headers)
         {
             var tcs = new TaskCompletionSource<int>();
             var req = new UnityWebRequest(url, "POST")
@@ -21,6 +23,7 @@ namespace Bivrotha.Unity
                 timeout = 10,
             };
             req.SetRequestHeader("content-type", "application/json");
+            foreach (var h in headers) req.SetRequestHeader(h.Key, h.Value);
             req.SendWebRequest().completed += _ =>
             {
                 if (req.result == UnityWebRequest.Result.ConnectionError) tcs.SetException(new System.Exception(req.error));
@@ -32,13 +35,16 @@ namespace Bivrotha.Unity
     }
 
     /// <summary>IFetcher over UnityWebRequest GET (flags, remote config).</summary>
-    public sealed class UnityWebRequestFetcher : IFetcher
+    public sealed class UnityWebRequestFetcher : IHeaderFetcher
     {
-        public Task<(int Status, string Body)> GetAsync(string url)
+        public Task<(int Status, string Body)> GetAsync(string url) => GetAsync(url, new Dictionary<string, string>());
+
+        public Task<(int Status, string Body)> GetAsync(string url, IDictionary<string, string> headers)
         {
             var tcs = new TaskCompletionSource<(int, string)>();
             var req = UnityWebRequest.Get(url);
             req.timeout = 10;
+            foreach (var h in headers) req.SetRequestHeader(h.Key, h.Value);
             req.SendWebRequest().completed += _ =>
             {
                 if (req.result == UnityWebRequest.Result.ConnectionError)
@@ -86,6 +92,8 @@ namespace Bivrotha.Unity
     {
         [SerializeField] string propertyKey = "";
         [SerializeField] string endpoint = "https://edge.bivrotha.com";
+        [Tooltip("Sent as X-Bivrotha-App on every request. Empty = Application.identifier.")]
+        [SerializeField] string appId = "";
 
         [SerializeField] bool trackSessions = true;
         [SerializeField] bool trackScenes = true;
@@ -107,6 +115,7 @@ namespace Bivrotha.Unity
                 Fetcher = new UnityWebRequestFetcher(),
                 Requester = new UnityWebRequestRequester(),
                 Locale = Application.systemLanguage.ToString(),
+                AppId = string.IsNullOrEmpty(appId) ? Application.identifier : appId,
             });
             Session = new SessionTracker(Client) { Timeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes) };
             if (trackSessions) _ = Session.Start();

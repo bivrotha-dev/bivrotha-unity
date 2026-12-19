@@ -27,6 +27,12 @@ namespace Bivrotha.Unity
         Task<int> PostAsync(string url, string jsonBody);
     }
 
+    /// <summary>An ITransport that can send extra headers (the app id). Others still work but cannot carry X-Bivrotha-App.</summary>
+    public interface IHeaderTransport : ITransport
+    {
+        Task<int> PostAsync(string url, string jsonBody, IDictionary<string, string> headers);
+    }
+
     /// <summary>One file per key in a directory (use Application.persistentDataPath in Unity).</summary>
     public sealed class FileStorage : IStorage
     {
@@ -48,6 +54,12 @@ namespace Bivrotha.Unity
     public interface IFetcher
     {
         Task<(int Status, string Body)> GetAsync(string url);
+    }
+
+    /// <summary>An IFetcher that can send extra headers (the app id). Others still work but cannot carry X-Bivrotha-App.</summary>
+    public interface IHeaderFetcher : IFetcher
+    {
+        Task<(int Status, string Body)> GetAsync(string url, IDictionary<string, string> headers);
     }
 
     /// <summary>Any-method request with an optional JSON body (recommend, preferences).</summary>
@@ -97,6 +109,12 @@ namespace Bivrotha.Unity
         public int MaxQueue = 500;
         public string? Locale;
         public Func<DateTimeOffset>? Now;
+        /// <summary>
+        /// The app's bundle id or package name (Application.identifier in Unity; BivrothaBehaviour fills it in).
+        /// Sent as X-Bivrotha-App on every request (EV-70) when the Transport, Fetcher and Requester
+        /// are IHeaderTransport, IHeaderFetcher and IHeaderRequester (the UnityWebRequest ones are).
+        /// </summary>
+        public string? AppId;
     }
 
     /// <summary>
@@ -215,7 +233,7 @@ namespace Bivrotha.Unity
             if (!CanPersonalize || o.Fetcher == null) return out_;
             var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/features?k={K}&purpose=personalization"
                 + string.Concat(patterns.Select(p => "&keys=" + Uri.EscapeDataString(p)));
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"features: status {status}");
             var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
             if (doc == null || !(doc.TryGetValue("features", out var fs) && fs is List<object?> list)) return out_;
@@ -245,7 +263,7 @@ namespace Bivrotha.Unity
                 return new Dictionary<string, object?> { ["fallback"] = "no_consent", ["items"] = new List<object?>() };
             var b = Copy(body);
             if (personalizationOn) b["subject"] = SubjectId;
-            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{Routes.Recommend}?k={K}", Json.Write(b))
+            var (status, res) = await SendWire(o.Requester, "POST", $"{endpoint}{Routes.Recommend}?k={K}", Json.Write(b))
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"recommend: status {status}");
             return JsonReader.Parse(res) as Dictionary<string, object?> ?? Copy(null);
@@ -283,15 +301,38 @@ namespace Bivrotha.Unity
         /// </summary>
         public void SetVisitorToken(string? token) => visitorToken = token;
 
+        Dictionary<string, string> Headers(string? visitor = null)
+        {
+            var h = new Dictionary<string, string>();
+            if (!string.IsNullOrEmpty(o.AppId)) h["X-Bivrotha-App"] = o.AppId!;
+            if (visitor != null) h["X-Bivrotha-Visitor"] = visitor;
+            return h;
+        }
+
+        Task<int> PostWire(string url, string body)
+        {
+            var h = Headers();
+            return h.Count > 0 && o.Transport is IHeaderTransport ht ? ht.PostAsync(url, body, h) : o.Transport.PostAsync(url, body);
+        }
+
+        Task<(int Status, string Body)> GetWire(IFetcher f, string url)
+        {
+            var h = Headers();
+            return h.Count > 0 && f is IHeaderFetcher hf ? hf.GetAsync(url, h) : f.GetAsync(url);
+        }
+
+        Task<(int Status, string Body)> SendWire(IRequester r, string method, string url, string? body, string? visitor = null)
+        {
+            var h = Headers(visitor);
+            return h.Count > 0 && r is IHeaderRequester hr ? hr.SendAsync(method, url, body, h) : r.SendAsync(method, url, body);
+        }
+
         async Task<Dictionary<string, object?>> PostJsonAsync(string route, Dictionary<string, object?> fields, string what)
         {
             if (o.Requester == null) throw new InvalidOperationException($"{what}: no Requester configured");
             var body = fields.Where(kv => kv.Value != null).ToDictionary(kv => kv.Key, kv => kv.Value);
             var url = $"{endpoint}{route}?k={K}";
-            var t = visitorToken;
-            var (status, res) = await (t != null && o.Requester is IHeaderRequester hr
-                    ? hr.SendAsync("POST", url, Json.Write(body), new Dictionary<string, string> { ["X-Bivrotha-Visitor"] = t })
-                    : o.Requester.SendAsync("POST", url, Json.Write(body)))
+            var (status, res) = await SendWire(o.Requester, "POST", url, Json.Write(body), visitorToken)
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300)
             {
@@ -328,7 +369,7 @@ namespace Bivrotha.Unity
             if (include != null && include.Count > 0) url += "&include=" + Uri.EscapeDataString(string.Join(",", include));
             if (keys != null && keys.Count > 0) url += "&keys=" + Uri.EscapeDataString(string.Join(",", keys));
             if (explain) url += "&explain=1";
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"profile: status {status}");
             return JsonReader.Parse(body) as Dictionary<string, object?>;
         }
@@ -347,7 +388,7 @@ namespace Bivrotha.Unity
         {
             if (Consent != ConsentStatus.Granted || o.Requester == null) return null;
             var url = $"{endpoint}/v1/profiles/{Uri.EscapeDataString(SubjectId)}/preferences?k={K}";
-            var (status, res) = await o.Requester.SendAsync(method, url, body).ConfigureAwait(false);
+            var (status, res) = await SendWire(o.Requester, method, url, body).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"preferences: status {status}");
             return JsonReader.Parse(res) as Dictionary<string, object?>;
         }
@@ -360,7 +401,7 @@ namespace Bivrotha.Unity
         {
             if (Consent != ConsentStatus.Granted || o.Fetcher == null) return new List<Dictionary<string, object?>>();
             var url = $"{endpoint}{MsgPath()}?k={K}" + (limit.HasValue ? $"&limit={limit.Value}" : "");
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
             var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
             return doc != null && doc.TryGetValue("messages", out var m) && m is List<object?> list
@@ -373,7 +414,7 @@ namespace Bivrotha.Unity
         {
             if (Consent != ConsentStatus.Granted || o.Requester == null || ids.Count == 0) return 0;
             var body = Json.Write(new Dictionary<string, object?> { ["ids"] = ids.Take(100).ToList() });
-            var (status, res) = await o.Requester.SendAsync("POST", $"{endpoint}{MsgPath()}/read?k={K}", body)
+            var (status, res) = await SendWire(o.Requester, "POST", $"{endpoint}{MsgPath()}/read?k={K}", body)
                 .ConfigureAwait(false);
             if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
             return JsonReader.Parse(res) is Dictionary<string, object?> d && d.TryGetValue("read", out var n) && n is double x
@@ -464,7 +505,7 @@ namespace Bivrotha.Unity
                 try
                 {
                     var url = $"{endpoint}{Routes.Flags}?k={Uri.EscapeDataString(o.PropertyKey)}";
-                    var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+                    var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
                     if (status < 200 || status >= 300) return miss;
                     var parsed = Flags.ParseDoc(body);
                     flagEnv = parsed.Environment;
@@ -498,7 +539,7 @@ namespace Bivrotha.Unity
         {
             if (o.Fetcher == null) throw new InvalidOperationException("Fetcher is required");
             var url = $"{endpoint}{Routes.SdkConfig}?k={Uri.EscapeDataString(o.PropertyKey)}";
-            var (status, body) = await o.Fetcher.GetAsync(url).ConfigureAwait(false);
+            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
             if (status < 200 || status >= 300)
                 throw new InvalidOperationException($"sdk-config: status {status}");
             var cfg = JsonReader.Parse(body) as Dictionary<string, object?> ?? Copy(null);
@@ -545,7 +586,7 @@ namespace Bivrotha.Unity
         void Trim(List<string> q) { if (q.Count > o.MaxQueue) q.RemoveRange(0, q.Count - o.MaxQueue); }
 
         Task<int> PostAsync(List<string> events) =>
-            o.Transport.PostAsync($"{endpoint}{Routes.Batch}?k={Uri.EscapeDataString(o.PropertyKey)}", "{\"events\":[" + string.Join(",", events) + "]}");
+            PostWire($"{endpoint}{Routes.Batch}?k={Uri.EscapeDataString(o.PropertyKey)}", "{\"events\":[" + string.Join(",", events) + "]}");
 
         List<string> Load() =>
             (o.Storage.Get(QKey) ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();

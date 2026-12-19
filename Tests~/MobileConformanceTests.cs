@@ -34,9 +34,17 @@ public class MobileConformanceTests
         public void Remove(string k) => M.Remove(k);
     }
 
-    sealed class Edge : ITransport
+    sealed class Edge : IHeaderTransport
     {
         public string Net = "ok";
+        public readonly List<string?> AppHeaders = new();
+        public Task<int> PostAsync(string url, string body, IDictionary<string, string> headers)
+        {
+            var n = Sent.Count;
+            var t = PostAsync(url, body);
+            if (Sent.Count > n) AppHeaders.Add(headers.TryGetValue("X-Bivrotha-App", out var v) ? v : null);
+            return t;
+        }
         public readonly List<(string Url, string[] Names, JsonElement Body)> Sent = new();
         public Task<int> PostAsync(string url, string body)
         {
@@ -90,6 +98,41 @@ public class MobileConformanceTests
         if (want.TryGetProperty("path", out var p)) Assert.Equal("https://e" + p.GetString(), edge.Sent[0].Url);
         if (want.TryGetProperty("storageEmpty", out var se) && se.GetBoolean()) Assert.Empty(s.M);
         if (want.TryGetProperty("queueEmpty", out var qe) && qe.GetBoolean()) Assert.True(string.IsNullOrEmpty(s.Get("bvr_q")));
+    }
+
+    // The app id header (EV-70): sdk/conformance.json "appId" section; a case naming `sdks` without unity is skipped.
+    static readonly JsonElement AppCases = JsonDocument.Parse(File.ReadAllText(FixturePath())).RootElement.GetProperty("appId").GetProperty("cases");
+
+    public static IEnumerable<object[]> AppNames() => AppCases.EnumerateArray()
+        .Where(c => !c.TryGetProperty("sdks", out var l) || l.EnumerateArray().Any(x => x.GetString() == "unity"))
+        .Select(c => new object[] { c.GetProperty("name").GetString()! });
+
+    [Theory]
+    [MemberData(nameof(AppNames))]
+    public async Task AppIdHeader(string name)
+    {
+        var c = AppCases.EnumerateArray().First(x => x.GetProperty("name").GetString() == name);
+        var edge = new Edge();
+        var id = c.GetProperty("appId");
+        var cl = new BivrothaClient(new BivrothaOptions
+        {
+            PropertyKey = "pk", Storage = new Mem(), Transport = edge, Endpoint = "https://e",
+            AppId = id.ValueKind == JsonValueKind.Null ? null : id.GetString(),
+        });
+        foreach (var st in c.GetProperty("steps").EnumerateArray())
+        {
+            var state = st.TryGetProperty("state", out var v) ? v.GetString() : null;
+            switch (st.GetProperty("do").GetString())
+            {
+                case "track": await cl.TrackAsync(st.GetProperty("name").GetString()!); break;
+                case "flush": await cl.FlushAsync(); break;
+                case "consent": await cl.SetConsentAsync(state == "granted" ? ConsentStatus.Granted : ConsentStatus.Denied); break;
+                default: throw new InvalidOperationException("unknown step");
+            }
+        }
+        var want = c.GetProperty("expect").GetProperty("header");
+        Assert.NotEmpty(edge.AppHeaders);
+        foreach (var h in edge.AppHeaders) Assert.Equal(want.ValueKind == JsonValueKind.Null ? null : want.GetString(), h);
     }
 
     [Fact]
