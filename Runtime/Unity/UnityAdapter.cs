@@ -8,12 +8,14 @@ using UnityEngine.SceneManagement;
 
 namespace Bivrotha.Unity
 {
-    /// <summary>ITransport over UnityWebRequest. Network errors throw, so events stay queued.</summary>
-    public sealed class UnityWebRequestTransport : ITransport
+    /// <summary>ITransport over UnityWebRequest. Network errors throw, so events stay queued. Also an IBodyTransport: the answer body and Retry-After reach the retry loop.</summary>
+    public sealed class UnityWebRequestTransport : IBodyTransport
     {
-        public Task<int> PostAsync(string url, string jsonBody)
+        public async Task<int> PostAsync(string url, string jsonBody) => (await SendAsync(url, jsonBody).ConfigureAwait(false)).Status;
+
+        public Task<TransportAnswer> SendAsync(string url, string jsonBody)
         {
-            var tcs = new TaskCompletionSource<int>();
+            var tcs = new TaskCompletionSource<TransportAnswer>();
             var req = new UnityWebRequest(url, "POST")
             {
                 uploadHandler = new UploadHandlerRaw(Encoding.UTF8.GetBytes(jsonBody)),
@@ -24,7 +26,7 @@ namespace Bivrotha.Unity
             req.SendWebRequest().completed += _ =>
             {
                 if (req.result == UnityWebRequest.Result.ConnectionError) tcs.SetException(new System.Exception(req.error));
-                else tcs.SetResult((int)req.responseCode);
+                else tcs.SetResult(new TransportAnswer((int)req.responseCode, req.downloadHandler.text ?? "", req.GetResponseHeader("Retry-After")));
                 req.Dispose();
             };
             return tcs.Task;
