@@ -171,6 +171,8 @@ namespace Bivrotha.Unity
         public BivrothaAppContext? Context;
         /// <summary>The host app's own session id, sent as context.sessionId as given. Null: the SDK rolls its own (EV-22).</summary>
         public Func<string>? SessionId;
+        /// <summary>Write proof (EV-23): returns the visitor token your backend minted for this anonymous id, or null.</summary>
+        public Func<string, Task<string?>>? VisitorTokenProvider;
         /// <summary>Inactivity after which events get a new session id. The property's sessionTimeoutSeconds (sdk-config) overrides it.</summary>
         public TimeSpan SessionTimeout = TimeSpan.FromMinutes(30);
         /// <summary>Returns the W3C traceparent for the event being tracked (your tracer's active span), or null. Asked once per event; an invalid value is not sent (DX-107).</summary>
@@ -413,9 +415,9 @@ namespace Bivrotha.Unity
             return h;
         }
 
-        Task<int> PostWire(string url, string body)
+        Task<int> PostWire(string url, string body, string? visitor = null)
         {
-            var h = Headers();
+            var h = Headers(visitor);
             return h.Count > 0 && o.Transport is IHeaderTransport ht ? ht.PostAsync(url, body, h) : o.Transport.PostAsync(url, body);
         }
 
@@ -685,7 +687,8 @@ namespace Bivrotha.Unity
                     {
                         // An answer that is not retryable (the body says so; else a 4xx other than 408/429) is permanent: drop it.
                         var err = BivrothaException.From("send", ans.Status, ans.Body, ans.RetryAfterHeader);
-                        if (ans.Status < 400 || err.Retryable)
+                        // a refusal of the write proof keeps the events for the next flush (EV-23)
+                        if (ans.Status < 400 || err.Retryable || (o.VisitorTokenProvider != null && VisitorRefused(ans)))
                         {
                             if (err.RetryAfter is int w) lock (gate) retryNotBefore = Now().AddSeconds(w);
                             return;
@@ -705,11 +708,38 @@ namespace Bivrotha.Unity
         {
             var url = $"{endpoint}{Routes.Batch}?k={Uri.EscapeDataString(o.PropertyKey)}";
             var body = ToWireBatch(events, Now());
-            var h = Headers();
+            if (o.VisitorTokenProvider == null) return await SendBatchAsync(url, body, null).ConfigureAwait(false);
+            // Write proof (EV-23): send the provider's token; on visitor_token_required / _invalid ask for a
+            // new one and send the same batch once more.
+            var first = await SendBatchAsync(url, body, await ProviderTokenAsync(false).ConfigureAwait(false)).ConfigureAwait(false);
+            return VisitorRefused(first) ? await SendBatchAsync(url, body, await ProviderTokenAsync(true).ConfigureAwait(false)).ConfigureAwait(false) : first;
+        }
+
+        async Task<TransportAnswer> SendBatchAsync(string url, string body, string? visitor)
+        {
+            var h = Headers(visitor);
             if (h.Count > 0 && o.Transport is IHeaderBodyTransport hbt) return await hbt.SendAsync(url, body, h).ConfigureAwait(false);
             if (o.Transport is IBodyTransport bt) return await bt.SendAsync(url, body).ConfigureAwait(false);
-            return new TransportAnswer(await PostWire(url, body).ConfigureAwait(false));
+            return new TransportAnswer(await PostWire(url, body, visitor).ConfigureAwait(false));
         }
+
+        string? providedToken;
+
+        /// <summary>The cached provider token until it expires (<c>v1.&lt;expiry epoch seconds&gt;.&lt;sig&gt;</c>), else a new one.</summary>
+        async Task<string?> ProviderTokenAsync(bool renew)
+        {
+            var cached = providedToken;
+            var parts = cached?.Split('.');
+            var valid = parts != null && parts.Length > 1 && double.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var exp)
+                && exp > Now().ToUnixTimeSeconds();
+            if (!renew && valid) return cached;
+            string a; lock (gate) a = anon;
+            return providedToken = await o.VisitorTokenProvider!(a).ConfigureAwait(false);
+        }
+
+        static bool VisitorRefused(TransportAnswer a) =>
+            (a.Status == 401 || a.Status == 403)
+            && BivrothaException.From("send", a.Status, a.Body, null).Code is "visitor_token_required" or "visitor_token_invalid";
 
         List<string> Load() =>
             (o.Storage.Get(QKey) ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
