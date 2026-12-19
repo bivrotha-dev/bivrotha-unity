@@ -128,6 +128,11 @@ namespace Bivrotha.Unity
         {
             o = options ?? throw new ArgumentNullException(nameof(options));
             if (o.Storage == null || o.Transport == null) throw new ArgumentException("Storage and Transport are required");
+            // Credential kind by prefix (DX-11): never print the key.
+            if (o.PropertyKey.StartsWith("bvk_", StringComparison.Ordinal) || o.PropertyKey.StartsWith("bvpat_", StringComparison.Ordinal))
+                throw new BivrothaException("a secret key was passed to a client SDK; use the public bvp_ key and rotate this secret", 0, "secret_key_in_client");
+            if (!o.PropertyKey.StartsWith("bvp_", StringComparison.Ordinal))
+                Console.Error.WriteLine("bivrotha: propertyKey should start with bvp_");
             endpoint = o.Endpoint.TrimEnd('/');
         }
 
@@ -208,7 +213,7 @@ namespace Bivrotha.Unity
         string K => Uri.EscapeDataString(o.PropertyKey);
         bool CanPersonalize => Consent == ConsentStatus.Granted && personalizationOn;
 
-        /// <summary>Profile features matching any glob ("interest.*"); empty without personalization.</summary>
+        /// <summary>Profile features matching any glob ("affinity:*"); empty without personalization.</summary>
         public async Task<Dictionary<string, double>> FeaturesAsync(IList<string> patterns)
         {
             var out_ = new Dictionary<string, double>();
@@ -229,7 +234,7 @@ namespace Bivrotha.Unity
             return out_;
         }
 
-        /// <summary>'interest.*' style glob: '*' matches any run of characters.</summary>
+        /// <summary>'affinity:*' style glob: '*' matches any run of characters.</summary>
         public static bool GlobMatch(string pattern, string s) =>
             System.Text.RegularExpressions.Regex.IsMatch(s,
                 "^" + string.Join(".*", pattern.Split('*').Select(System.Text.RegularExpressions.Regex.Escape)) + "$");

@@ -140,7 +140,7 @@ public class ParityTests
     [Fact]
     public async Task AccountCapProfilePreferencesFeaturesAndRecommend()
     {
-        var e = new Edge { Doc = "{\"maxAccountsPerDevice\":2,\"known\":true,\"features\":[{\"key\":\"interest.x\",\"value\":2}]}" };
+        var e = new Edge { Doc = "{\"maxAccountsPerDevice\":2,\"known\":true,\"features\":[{\"key\":\"affinity:commerce.x\",\"value\":2}]}" };
         var r = new Req();
         var c = new BivrothaClient(new BivrothaOptions
         {
@@ -157,15 +157,41 @@ public class ParityTests
         await c.IdentifyAsync("a3"); // third account on a cap of 2: fresh anonymous id
         Assert.DoesNotContain(anon, e.Bodies.Last());
         Assert.Null(await c.ProfileAsync());
-        Assert.Empty(await c.FeaturesAsync(new[] { "interest.*" }));
+        Assert.Empty(await c.FeaturesAsync(new[] { "affinity:*" }));
         c.SetPersonalization(true);
         Assert.Equal(true, (await c.ProfileAsync(explain: true))!["known"]);
         Assert.Contains("explain=1", e.Gets.Last());
-        Assert.Equal(2.0, (await c.FeaturesAsync(new[] { "interest.*" }))["interest.x"]);
+        Assert.Equal(2.0, (await c.FeaturesAsync(new[] { "affinity:*" }))["affinity:commerce.x"]);
         Assert.Single(await c.RecommendAsync(new[] { "a" }));
         Assert.Contains("\"subject\":\"a3\"", r.Calls.Last().Body);
         await c.SetPreferencesAsync(new Dictionary<string, object?> { ["tone"] = "short" });
         Assert.Equal("PUT", r.Calls.Last().Method);
         Assert.EndsWith("/v1/profiles/a3/preferences?k=pk", r.Calls.Last().Url);
+    }
+
+    [Theory]
+    [InlineData("bvk_topsecret")]
+    [InlineData("bvpat_x")]
+    public void RefusesSecretAndManagementKeys(string key)
+    {
+        var e = new Edge { Doc = "{}" };
+        var ex = Assert.Throws<BivrothaException>(() => new BivrothaClient(new BivrothaOptions
+        {
+            PropertyKey = key, Endpoint = "https://e", Storage = new Mem(), Transport = e, Fetcher = e,
+        }));
+        Assert.Equal("secret_key_in_client", ex.Code);
+        Assert.DoesNotContain("topsecret", ex.Message);
+    }
+
+    [Theory]
+    [InlineData("bvp_x")]
+    [InlineData("pk_live_x")]
+    public void AcceptsPublicAndForeignPrefixes(string key)
+    {
+        var e = new Edge { Doc = "{}" };
+        _ = new BivrothaClient(new BivrothaOptions
+        {
+            PropertyKey = key, Endpoint = "https://e", Storage = new Mem(), Transport = e, Fetcher = e,
+        });
     }
 }
