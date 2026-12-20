@@ -95,6 +95,28 @@ public class ParityTests
         Assert.Contains(e.Bodies, b => b.Contains("\"$exposure\""));
     }
 
+    // AJ-83: the epoch is part of the exposure memory's key: a raised epoch sends the exposure again
+    [Fact]
+    public async Task ARaisedEpochSendsTheExposureAgainAndTheSameEpochDoesNot()
+    {
+        string DocAt(int epoch) => "{\"flags\":[{\"key\":\"f\",\"enabled\":true,\"default_variant\":\"a\","
+            + "\"variants\":[{\"key\":\"b\",\"weight\":1}],\"epoch\":" + epoch + "}]}";
+        var (c, e) = Make();
+        e.Doc = DocAt(0);
+        await c.SetConsentAsync(ConsentStatus.Granted);
+        c.SetPersonalization(true);
+        int Exposures() => e.Bodies.Count(b => b.Contains("\"$exposure\""));
+        for (var i = 0; i < 2; i++) await c.VariantAsync("f");
+        Assert.Equal(1, Exposures());
+        e.Doc = DocAt(1);
+        c.RefreshFlags();
+        for (var i = 0; i < 2; i++) await c.VariantAsync("f");
+        Assert.Equal(2, Exposures());
+        c.RefreshFlags();
+        for (var i = 0; i < 2; i++) await c.VariantAsync("f");
+        Assert.Equal(2, Exposures());
+    }
+
     [Fact]
     public async Task ScreenDeepLinkPushGroupAlias()
     {

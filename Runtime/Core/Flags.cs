@@ -42,6 +42,8 @@ namespace Bivrotha.Unity
         public List<FlagRule> Rules = new List<FlagRule>();
         public List<string> Environments = new List<string>();
         public string? StartAt, EndAt;
+        /// <summary>AJ-83: raised each time an experiment on the flag starts or resumes; part of the exposure memory's key.</summary>
+        public long Epoch;
     }
 
     public sealed class FlagContext
@@ -220,6 +222,7 @@ namespace Bivrotha.Unity
                     Environments = L(G(m, "environments")).OfType<string>().ToList(),
                     StartAt = G(m, "start_at") as string,
                     EndAt = G(m, "end_at") as string,
+                    Epoch = G(m, "epoch") is double ep ? (long)ep : 0L,
                 };
             }
             return (G(doc, "environment") as string, outp);
