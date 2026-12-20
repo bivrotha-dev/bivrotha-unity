@@ -186,6 +186,26 @@ public class MobileConformanceTests
     }
 
     [Fact]
+    public async Task SpatialHelpersSendTheEventsOnTheWorldSurface()
+    {
+        var edge = new Edge();
+        var cl = Make(new Mem(), edge);
+        await cl.SetConsentAsync(ConsentStatus.Granted);
+        var st = new SessionTracker(cl, () => DateTimeOffset.Parse("2026-01-01T00:00:00Z"));
+        await st.SpaceEntered("floor-1", "store");
+        await st.ObjectInspected("sku-9", 4.5, "floor-1");
+        await st.TryOn("sku-9", variant: "blue");
+        await st.SpaceLeft("floor-1", 60);
+        await cl.FlushAsync();
+        var evs = edge.Sent.SelectMany(x => x.Body.GetProperty("events").EnumerateArray()).ToList();
+        Assert.Equal(new[] { "space_entered", "object_inspected", "try_on", "space_left" },
+                     evs.Select(e => e.GetProperty("eventName").GetString()));
+        Assert.All(evs, e => Assert.Equal("world", e.GetProperty("context").GetProperty("surface").GetString()));
+        Assert.Equal(4.5, evs[1].GetProperty("attributes").GetProperty("seconds").GetDouble());
+        Assert.Equal("sku-9", evs[1].GetProperty("attributes").GetProperty("item_id").GetString());
+    }
+
+    [Fact]
     public async Task SessionsSplitOnLongBackgroundAndCarryScenes()
     {
         var edge = new Edge();

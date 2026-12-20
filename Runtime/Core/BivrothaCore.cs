@@ -185,7 +185,7 @@ namespace Bivrotha.Unity
     /// </summary>
     public sealed class BivrothaAppContext
     {
-        /// <summary>ios, android or other.</summary>
+        /// <summary>app, ios, android, world or any word of 1 to 32 characters of a-z, 0-9, _ and -.</summary>
         public string? Surface;
         public string? AppName, AppVersion, AppBuild, AppNamespace;
         /// <summary>Where the app was installed from (a store name); never a user id.</summary>
@@ -274,10 +274,11 @@ namespace Bivrotha.Unity
         }
 
         /// <param name="traceparent">This event's W3C traceparent; wins over <see cref="BivrothaOptions.Traceparent"/>. An invalid one is not sent.</param>
-        public async Task TrackAsync(string name, IDictionary<string, object?>? attrs = null, string? traceparent = null)
+        /// <param name="surface">This event's <c>context.surface</c> (1 to 32 characters of a-z, 0-9, _ and -); wins over <see cref="BivrothaAppContext.Surface"/>.</param>
+        public async Task TrackAsync(string name, IDictionary<string, object?>? attrs = null, string? traceparent = null, string? surface = null)
         {
             if (Consent == ConsentStatus.Denied || killed) return; // kill switch: not even held
-            var e = Make(name, attrs, traceparent);
+            var e = Make(name, attrs, traceparent, surface);
             int count;
             lock (gate)
             {
@@ -764,14 +765,15 @@ namespace Bivrotha.Unity
         }
 
         /// <summary>The typed context (EV-21): the closed set of keys the edge accepts.</summary>
-        Dictionary<string, object?> BuildContext(string name, DateTimeOffset now)
+        Dictionary<string, object?> BuildContext(string name, DateTimeOffset now, string? surface = null)
         {
             var context = new Dictionary<string, object?>();
             if (o.Locale != null) context["locale"] = o.Locale;
             var c = o.Context;
+            if (!string.IsNullOrEmpty(surface)) context["surface"] = surface;
             if (c != null)
             {
-                if (!string.IsNullOrEmpty(c.Surface)) context["surface"] = c.Surface;
+                if (!context.ContainsKey("surface") && !string.IsNullOrEmpty(c.Surface)) context["surface"] = c.Surface;
                 var app = new Dictionary<string, object?>();
                 Put(app, "name", c.AppName); Put(app, "version", c.AppVersion); Put(app, "build", c.AppBuild);
                 Put(app, "namespace", c.AppNamespace); Put(app, "installSource", c.InstallSource);
@@ -883,7 +885,7 @@ namespace Bivrotha.Unity
             return id;
         }
 
-        string Make(string name, IDictionary<string, object?>? attrs, string? traceparent = null)
+        string Make(string name, IDictionary<string, object?>? attrs, string? traceparent = null, string? surface = null)
         {
             var now = o.Now?.Invoke() ?? DateTimeOffset.UtcNow;
             var subject = new Dictionary<string, object?> { ["propertyIdScoped"] = anon };
@@ -894,7 +896,7 @@ namespace Bivrotha.Unity
                 attrs = Copy(attrs);
                 attrs["$group_id"] = groupId;
             }
-            var context = BuildContext(name, now);
+            var context = BuildContext(name, now, surface);
             // a per-event traceparent wins over the app's; a throwing option sends none, and the event is still sent
             string? tp = null;
             try { tp = ValidTraceparent(traceparent ?? o.Traceparent?.Invoke()); } catch (Exception) { }
