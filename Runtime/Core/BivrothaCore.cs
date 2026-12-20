@@ -105,7 +105,7 @@ namespace Bivrotha.Unity
     /// A refused edge call. <see cref="Code"/> is the edge's error code when it sent one, e.g. 403
     /// "server_only" (a public key named a known user without a visitor token).
     /// </summary>
-    public sealed class BivrothaException : InvalidOperationException
+    public class BivrothaException : InvalidOperationException
     {
         public int Status { get; }
         public string? Code { get; }
@@ -137,7 +137,34 @@ namespace Bivrotha.Unity
             }
             catch (Exception) { } // not JSON: the status decides
             if (wait == null && int.TryParse(retryAfterHeader?.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var h) && h > 0) wait = h;
+            if (status == 429 && code == "quota_exceeded") return QuotaExceededException.Of(what, status, wait, body);
             return new BivrothaException(what, status, code, retryable, wait);
+        }
+    }
+
+    /// <summary>A 429 quota_exceeded (OP-45): the plan's quota is used up until <see cref="ResetsAt"/>. Never retryable, whatever an older server's body says.</summary>
+    public sealed class QuotaExceededException : BivrothaException
+    {
+        public string Meter { get; }
+        /// <summary>"plan" or "dev_allowance".</summary>
+        public string Scope { get; }
+        public int Limit { get; }
+        public int Used { get; }
+        /// <summary>RFC 3339 time the quota is back.</summary>
+        public string ResetsAt { get; }
+        public string UpgradeUrl { get; }
+        public QuotaExceededException(string what, int status, int? retryAfter, string meter, string scope, int limit, int used, string resetsAt, string upgradeUrl)
+            : base(what, status, "quota_exceeded", false, retryAfter)
+        {
+            Meter = meter; Scope = scope; Limit = limit; Used = used; ResetsAt = resetsAt; UpgradeUrl = upgradeUrl;
+        }
+
+        internal static QuotaExceededException Of(string what, int status, int? wait, string body)
+        {
+            var m = JsonReader.Parse(body) as Dictionary<string, object?> ?? new Dictionary<string, object?>();
+            string S(string k) => m.TryGetValue(k, out var v) && v is string s ? s : "";
+            int N(string k) => m.TryGetValue(k, out var v) && v is double d ? (int)d : 0;
+            return new QuotaExceededException(what, status, wait, S("meter"), S("scope"), N("limit"), N("used"), S("resetsAt"), S("upgradeUrl"));
         }
     }
 
@@ -216,7 +243,7 @@ namespace Bivrotha.Unity
         List<string> mem = new List<string>();
         string anon = Uuid.V7(DateTimeOffset.UtcNow);
         string? accountId;
-        bool sending;
+        bool sending, quotaWarned;
         DateTimeOffset retryNotBefore = DateTimeOffset.MinValue;
         string? screenName, groupId;
         bool killed, personalizationOn;
@@ -688,6 +715,18 @@ namespace Bivrotha.Unity
                     {
                         // An answer that is not retryable (the body says so; else a 4xx other than 408/429) is permanent: drop it.
                         var err = BivrothaException.From("send", ans.Status, ans.Body, ans.RetryAfterHeader);
+                        if (err is QuotaExceededException quota)
+                        {
+                            // OP-45: keep the queue, send nothing until resetsAt (one flush after it goes out)
+                            if (DateTimeOffset.TryParse(quota.ResetsAt, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) && at > Now())
+                                lock (gate) retryNotBefore = at;
+                            if (!quotaWarned)
+                            {
+                                quotaWarned = true;
+                                System.Diagnostics.Trace.TraceWarning("bivrotha: the plan's quota is used up; events are kept and sending stops until the quota resets");
+                            }
+                            return;
+                        }
                         // a refusal of the write proof keeps the events for the next flush (EV-23)
                         if (ans.Status < 400 || err.Retryable || (o.VisitorTokenProvider != null && VisitorRefused(ans)))
                         {

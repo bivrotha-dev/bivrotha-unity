@@ -81,4 +81,35 @@ public class ErrorModelTests
         await cl.FlushAsync();
         Assert.Equal(second, e.Sends);
     }
+
+    // OP-45: quota_exceeded exposes its detail, is never retryable, keeps the queue and sends nothing until resetsAt.
+    [Fact]
+    public async Task QuotaStopKeepsQueue()
+    {
+        const string body = "{\"error\":\"quota_exceeded\",\"meter\":\"accepted_events\",\"scope\":\"plan\",\"limit\":100000,\"used\":100000,\"resetsAt\":\"2027-01-01T00:00:00Z\",\"upgradeUrl\":\"https://app.bivrotha.com/billing?orgId=o1\"}";
+        var q = Assert.IsType<QuotaExceededException>(BivrothaException.From("x", 429, body));
+        Assert.False(q.Retryable);
+        Assert.Equal("accepted_events", q.Meter);
+        Assert.Equal("plan", q.Scope);
+        Assert.Equal(100000, q.Limit);
+        Assert.Equal(100000, q.Used);
+        Assert.Equal("2027-01-01T00:00:00Z", q.ResetsAt);
+        Assert.Equal("https://app.bivrotha.com/billing?orgId=o1", q.UpgradeUrl);
+        Assert.False(BivrothaException.From("x", 429, "{\"error\":\"quota_exceeded\"}").Retryable); // an older server
+        Assert.True(BivrothaException.From("x", 429, "{\"error\":\"rate_limited\"}").Retryable);
+
+        var now = new DateTimeOffset(2026, 12, 20, 0, 0, 0, TimeSpan.Zero);
+        var e = new Edge { Status = 429, Body = body };
+        var cl = new BivrothaClient(new BivrothaOptions { PropertyKey = "pk", Storage = new Mem(), Transport = e, Endpoint = "https://e", Now = () => now });
+        await cl.SetConsentAsync(ConsentStatus.Granted);
+        await cl.TrackAsync("a");
+        await cl.FlushAsync();
+        Assert.Equal(1, e.Sends);
+        await cl.FlushAsync(); // paused until resetsAt: nothing goes out, the event is kept
+        Assert.Equal(1, e.Sends);
+        now = new DateTimeOffset(2027, 1, 1, 0, 0, 1, TimeSpan.Zero);
+        e.Status = 202; e.Body = "{\"accepted\":1}";
+        await cl.FlushAsync();
+        Assert.Equal(2, e.Sends);
+    }
 }

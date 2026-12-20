@@ -118,7 +118,7 @@ var s = await client.LookalikeScoreAsync("best_customers", new Dictionary<string
 ```
 
 A public key naming a known player without a valid visitor token throws `BivrothaException` with
-`Status == 403` and `Code == "server_only"`. `RecommendationsAsync` takes `candidates` with attributes
+`Status == 403` and `Code == "server_only"`. A 429 `quota_exceeded` is a `QuotaExceededException` (never retried) with `Meter`, `Scope` (`plan` or `dev_allowance`), `Limit`, `Used`, `ResetsAt` and `UpgradeUrl`; the queue is kept and nothing is sent until `ResetsAt`. `RecommendationsAsync` takes `candidates` with attributes
 and returns the edge's `removed` ({id, reason}) untouched.
 
 ## Compatibility and support

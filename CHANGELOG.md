@@ -6,6 +6,7 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- A 429 `quota_exceeded` is never retried (OP-45): it is a `QuotaExceededException` (a `BivrothaException`, `Retryable` false) exposing `Meter`, `Scope`, `Limit`, `Used`, `ResetsAt` and `UpgradeUrl`. `FlushAsync` keeps the queue, logs one warning and sends nothing until `ResetsAt`. `rate_limited` is still retried.
 - `SessionTracker.SpaceEntered`, `SpaceLeft`, `ObjectInspected` and `TryOn` send the spatial events on surface `world`; `TrackAsync` takes a per-event `surface` (MK-87).
 - `BivrothaClient.EventIdFrom(namespace, ...parts)`: a deterministic event id (UUIDv5, EV-18) every SDK derives the same way, pinned by the shared `eventIdFrom` vectors.
 - Batch-level defaults (EV-20): a batch sends the fields its events share (`purposes`, `consentRef`, and the common keys of `subject`, `context` and `provenance`) once in `defaults`, plus one `sentAt` stamped when the batch is sent, never when queued. `BivrothaClient.ToWireBatch` builds the body; the stored queue keeps the long form, so queues written by older versions send unchanged.
