@@ -12,8 +12,13 @@ using Xunit;
 // `appLifecycle` and `pushReceipts` sections of sdk/conformance.d/ev-p17.json.
 public class AppLifecycleTests
 {
-    static string Fixture([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
-        Path.Combine(Path.GetDirectoryName(here)!, "../../conformance.d/ev-p17.json");
+    // The merged sdk/conformance.json (conformance.d/ev-p17.json is merged into it); testdata/ in a mirror.
+    static string Fixture([System.Runtime.CompilerServices.CallerFilePath] string here = "")
+    {
+        var root = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, ".."));
+        var mirror = Path.Combine(root, "testdata/conformance.json");
+        return File.Exists(mirror) ? mirror : Path.Combine(root, "../conformance.json");
+    }
 
     static JsonElement Section(string name) => JsonDocument.Parse(File.ReadAllText(Fixture())).RootElement.GetProperty(name).GetProperty("cases");
 

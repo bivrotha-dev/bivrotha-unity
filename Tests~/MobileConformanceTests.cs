@@ -25,6 +25,8 @@ public class MobileConformanceTests
     // A case that `requires` an ability (for example "timer": a fake clock) is skipped: this runner has none.
     public static IEnumerable<object[]> Names() => Cases.EnumerateArray()
         .Where(c => !c.TryGetProperty("requires", out _))
+        // a case naming `sdks` without unity is not for this runner
+        .Where(c => !c.TryGetProperty("sdks", out var sdks) || sdks.EnumerateArray().Any(s => s.GetString() == "unity"))
         .Select(c => new object[] { c.GetProperty("name").GetString()! });
 
     sealed class Mem : IStorage
@@ -197,7 +199,8 @@ public class MobileConformanceTests
         await st.TryOn("sku-9", variant: "blue");
         await st.SpaceLeft("floor-1", 60);
         await cl.FlushAsync();
-        var evs = edge.Sent.SelectMany(x => x.Body.GetProperty("events").EnumerateArray()).ToList();
+        // the batch hoists the shared context into `defaults` (EV-20): read the events merged
+        var evs = edge.Sent.SelectMany(x => Merged(x.Body)).ToList();
         Assert.Equal(new[] { "space_entered", "object_inspected", "try_on", "space_left" },
                      evs.Select(e => e.GetProperty("eventName").GetString()));
         Assert.All(evs, e => Assert.Equal("world", e.GetProperty("context").GetProperty("surface").GetString()));
