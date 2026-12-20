@@ -169,6 +169,28 @@ public class ParityTests
         Assert.EndsWith("/v1/profiles/a3/preferences?k=pk", r.Calls.Last().Url);
     }
 
+    [Fact]
+    public async Task SetSizesSendsEntriesWithoutUnsetKeys()
+    {
+        var e = new Edge();
+        var r = new Req();
+        var c = new BivrothaClient(new BivrothaOptions
+        {
+            PropertyKey = "pk", Endpoint = "https://e", Storage = new Mem(),
+            Transport = e, Fetcher = e, Requester = r, BatchSize = 1,
+        });
+        await c.SetConsentAsync(ConsentStatus.Granted);
+        await c.SetSizesAsync(new[]
+        {
+            new SizeEntry { Domain = "shoes", Value = "10.5", System = "us", Scale = "mens" },
+            new SizeEntry { Domain = "tops", Value = "M" },
+        });
+        Assert.Equal("PUT", r.Calls.Last().Method);
+        Assert.Equal(
+            "{\"values\":{\"sizes\":[{\"domain\":\"shoes\",\"value\":\"10.5\",\"system\":\"us\",\"scale\":\"mens\"},{\"domain\":\"tops\",\"value\":\"M\"}]}}",
+            r.Calls.Last().Body);
+    }
+
     [Theory]
     [InlineData("bvk_topsecret")]
     [InlineData("bvpat_x")]
