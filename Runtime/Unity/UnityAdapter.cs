@@ -103,6 +103,8 @@ namespace Bivrotha.Unity
 
         [SerializeField] bool trackSessions = true;
         [SerializeField] bool trackScenes = true;
+        [Tooltip("Send app_installed / app_updated, app_opened and app_backgrounded by itself (EV-48).")]
+        [SerializeField] bool autoLifecycle = true;
         [SerializeField] int sessionTimeoutMinutes = 30;
 
         public static BivrothaClient? Client { get; private set; }
@@ -124,9 +126,11 @@ namespace Bivrotha.Unity
                 AppId = string.IsNullOrEmpty(appId) ? Application.identifier : appId,
                 Context = HostContext(),
                 SessionTimeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes),
+                AutoLifecycle = autoLifecycle,
             });
             Session = new SessionTracker(Client) { Timeout = System.TimeSpan.FromMinutes(sessionTimeoutMinutes) };
             if (trackSessions) _ = Session.Start();
+            if (autoLifecycle) _ = StartLifecycle();
             if (trackScenes) SceneManager.sceneLoaded += OnSceneLoaded;
             Application.deepLinkActivated += OnDeepLink;
             // cold start via a deep link
@@ -175,8 +179,22 @@ namespace Bivrotha.Unity
 
         void OnSceneLoaded(Scene scene, LoadSceneMode mode) => _ = Session?.SceneLoaded(scene.name, mode.ToString().ToLowerInvariant());
 
+        // install or update first, then the cold app_opened
+        static async Task StartLifecycle()
+        {
+            await Client!.TrackInstallOrUpdateAsync();
+            await Client.TrackAsync("app_opened", new Dictionary<string, object?> { ["cold"] = true });
+        }
+
+        bool wasPaused;
+
         void OnApplicationPause(bool paused)
         {
+            if (autoLifecycle && Client != null)
+            {
+                if (paused) { wasPaused = true; _ = Client.TrackAsync("app_backgrounded").ContinueWith(_ => Client!.FlushAsync()); }
+                else if (wasPaused) _ = Client.TrackAsync("app_opened", new Dictionary<string, object?> { ["cold"] = false });
+            }
             if (Session == null) return;
             if (!trackSessions) { if (paused) _ = Client?.FlushAsync(); return; }
             _ = paused ? Session.Pause() : Session.Resume();
@@ -196,6 +214,12 @@ namespace Bivrotha.Unity
             Client?.ScreenAsync(name, attrs) ?? Task.CompletedTask;
         public static Task SetPushToken(string token, string provider) =>
             Client?.SetPushTokenAsync(token, provider) ?? Task.CompletedTask;
+        public static Task SetPushSubscribed(bool subscribed) =>
+            Client?.SetPushSubscribedAsync(subscribed) ?? Task.CompletedTask;
+        public static Task<bool> PushReceived(object? payload) =>
+            Client?.PushReceivedAsync(payload) ?? Task.FromResult(false);
+        public static Task<bool> PushOpened(object? payload, string? action = null) =>
+            Client?.PushOpenedAsync(payload, action) ?? Task.FromResult(false);
         public static Task<string> Variant(string key, string fallback = "control") =>
             Client?.VariantAsync(key, fallback: fallback) ?? Task.FromResult(fallback);
     }

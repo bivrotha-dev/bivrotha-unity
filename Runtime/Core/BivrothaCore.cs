@@ -204,6 +204,12 @@ namespace Bivrotha.Unity
         public TimeSpan SessionTimeout = TimeSpan.FromMinutes(30);
         /// <summary>Returns the W3C traceparent for the event being tracked (your tracer's active span), or null. Asked once per event; an invalid value is not sent (DX-107).</summary>
         public Func<string?>? Traceparent;
+        /// <summary>
+        /// App life-cycle events the SDK sends itself (EV-48): BivrothaBehaviour sends app_installed / app_updated,
+        /// the cold app_opened, a warm one on every return to the foreground and app_backgrounded. False leaves
+        /// them to your own TrackAsync calls (and TrackInstallOrUpdateAsync).
+        /// </summary>
+        public bool AutoLifecycle = true;
     }
 
     /// <summary>
@@ -233,7 +239,7 @@ namespace Bivrotha.Unity
     public sealed class BivrothaClient
     {
         public const string SdkVersion = "0.4.0";
-        const string QKey = "bvr_q", AKey = "bvr_aid", PzKey = "bvr_pz", AccKey = "bvr_acc";
+        const string QKey = "bvr_q", AKey = "bvr_aid", PzKey = "bvr_pz", AccKey = "bvr_acc", VerKey = "bvr_app_ver", BuildKey = "bvr_app_build";
         int? remoteCap;
 
         readonly BivrothaOptions o;
@@ -255,6 +261,8 @@ namespace Bivrotha.Unity
         DateTimeOffset sessionAt;
         string? networkType;
         Dictionary<string, object?>? campaign;
+        (string Version, string Build)? pendingVersion;
+        (string Token, string Provider)? lastPush;
 
         public BivrothaClient(BivrothaOptions options)
         {
@@ -281,6 +289,7 @@ namespace Bivrotha.Unity
                 else o.Storage.Set(AKey, anon);
                 if (o.Storage.Get(PzKey) != null) personalizationOn = true;
                 else if (personalizationOn) o.Storage.Set(PzKey, "1");
+                StoreVersion();
                 List<string> pending;
                 lock (gate) { pending = mem; mem = new List<string>(); Save(Load().Concat(pending).ToList()); }
                 await FlushAsync().ConfigureAwait(false);
@@ -292,6 +301,9 @@ namespace Bivrotha.Unity
                 o.Storage.Remove(AKey);
                 o.Storage.Remove(PzKey);
                 o.Storage.Remove(AccKey);
+                o.Storage.Remove(VerKey);
+                o.Storage.Remove(BuildKey);
+                pendingVersion = null;
                 personalizationOn = false;
                 flagDoc = null;
                 // revoke notice carries no profile data and is never stored
@@ -568,9 +580,120 @@ namespace Bivrotha.Unity
         }
 
         /// <summary>Records the push token (provider: apns, fcm, ...) after consent.</summary>
-        public Task SetPushTokenAsync(string token, string provider) =>
-            TrackAsync("$push_token",
+        public Task SetPushTokenAsync(string token, string provider)
+        {
+            lastPush = (token, provider);
+            return TrackAsync("$push_token",
                 new Dictionary<string, object?> { ["provider"] = provider, ["token"] = token });
+        }
+
+        /// <summary>Switches the token last given to SetPushTokenAsync off (false) or on (true); the token is kept. Nothing is sent before a token was registered.</summary>
+        public Task SetPushSubscribedAsync(bool subscribed)
+        {
+            if (lastPush == null) return Task.CompletedTask;
+            var last = lastPush.Value;
+            return TrackAsync("$push_token", new Dictionary<string, object?>
+                { ["provider"] = last.Provider, ["token"] = last.Token, ["subscribed"] = subscribed });
+        }
+
+        /// <summary>The notification's data in the shapes push libraries hand over: the first dictionary that holds bivrotha_message_id.</summary>
+        static IDictionary? PushData(object? payload)
+        {
+            var queue = new List<object?> { payload };
+            for (var i = 0; i < queue.Count && i < 8; i++)
+            {
+                if (!(queue[i] is IDictionary d)) continue;
+                if (d.Contains("bivrotha_message_id") && d["bivrotha_message_id"] is string) return d;
+                foreach (var k in new[] { "data", "userInfo", "response", "notification", "request", "content" })
+                    queue.Add(d.Contains(k) ? d[k] : null);
+            }
+            return null;
+        }
+
+        static Dictionary<string, object?> PushAttrs(IDictionary d)
+        {
+            var a = new Dictionary<string, object?> { ["message_id"] = d["bivrotha_message_id"] };
+            foreach (var k in new[] { "campaign_id", "journey_id" })
+                if (d.Contains(k) && d[k] is string v && v.Length > 0) a[k] = v;
+            return a;
+        }
+
+        /// <summary>Reports push_opened with the message and journey ids and the step, from the notification's data. False, sending nothing, for a notification Bivrotha did not send.</summary>
+        public async Task<bool> TrackPushOpenedAsync(object? payload)
+        {
+            var d = PushData(payload);
+            if (d == null) return false;
+            var a = PushAttrs(d);
+            a.Remove("campaign_id");
+            if (d.Contains("step") && d["step"] is string st && st.Length > 0) a["step"] = st;
+            await TrackAsync("push_opened", a).ConfigureAwait(false);
+            return true;
+        }
+
+        /// <summary>Reports that a notification reached the device: push_received with the message, campaign and journey ids (channel: push). False, sending nothing, for a notification Bivrotha did not send.</summary>
+        public async Task<bool> PushReceivedAsync(object? payload)
+        {
+            var d = PushData(payload);
+            if (d == null) return false;
+            var a = PushAttrs(d);
+            a["channel"] = "push";
+            await TrackAsync("push_received", a).ConfigureAwait(false);
+            return true;
+        }
+
+        /// <summary>Reports that the person opened the app from a notification: push_opened with the ids (and action when a button was pressed), then app_opened with from: push. False, sending nothing, for a notification Bivrotha did not send.</summary>
+        public async Task<bool> PushOpenedAsync(object? payload, string? action = null)
+        {
+            var d = PushData(payload);
+            if (d == null) return false;
+            var a = PushAttrs(d);
+            if (!string.IsNullOrEmpty(action)) a["action"] = action;
+            await TrackAsync("push_opened", a).ConfigureAwait(false);
+            await TrackAsync("app_opened", new Dictionary<string, object?> { ["from"] = "push" }).ConfigureAwait(false);
+            return true;
+        }
+
+        /// <summary>
+        /// First start of this install: app_installed; a different version or build than the last start:
+        /// app_updated {previous_version, previous_build}. Version and build default to the options' Context
+        /// (Application.version in Unity, which has no build number) and are kept in Storage once consent is
+        /// granted (until then in memory). Returns "installed", "updated" or null.
+        /// </summary>
+        public async Task<string?> TrackInstallOrUpdateAsync(string? version = null, string? build = null)
+        {
+            var ver = version ?? o.Context?.AppVersion ?? "";
+            var bld = build ?? o.Context?.AppBuild ?? "";
+            if (ver.Length == 0 && bld.Length == 0) return null; // nothing to compare: say nothing
+            var lastV = o.Storage.Get(VerKey);
+            var lastB = o.Storage.Get(BuildKey);
+            string? sent = null;
+            if (lastV == null && lastB == null)
+            {
+                await TrackAsync("app_installed").ConfigureAwait(false);
+                sent = "installed";
+            }
+            else if ((lastV ?? "") != ver || (lastB ?? "") != bld)
+            {
+                var a = new Dictionary<string, object?>();
+                if (!string.IsNullOrEmpty(lastV)) a["previous_version"] = lastV;
+                if (!string.IsNullOrEmpty(lastB)) a["previous_build"] = lastB;
+                await TrackAsync("app_updated", a).ConfigureAwait(false);
+                sent = "updated";
+            }
+            pendingVersion = (ver, bld);
+            StoreVersion();
+            return sent;
+        }
+
+        /// <summary>Writes the version seen at start once consent is granted.</summary>
+        void StoreVersion()
+        {
+            if (pendingVersion == null || Consent != ConsentStatus.Granted) return;
+            var p = pendingVersion.Value;
+            pendingVersion = null;
+            o.Storage.Set(VerKey, p.Version);
+            o.Storage.Set(BuildKey, p.Build);
+        }
 
         /// <summary>Tracks deep_link_opened with utm_* attribution only.</summary>
         public Task OpenUrlAsync(string url) => TrackAsync("deep_link_opened", Attribution(url));

@@ -6,6 +6,8 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- App life-cycle events (EV-48): `BivrothaOptions.AutoLifecycle` (default true; the `autoLifecycle` field on `BivrothaBehaviour`). `BivrothaBehaviour` sends `app_installed` on the first start of an install and `app_updated {previous_version, previous_build}` when `Application.version` changed (`TrackInstallOrUpdateAsync()`; the version is kept in storage once consent is granted), then the cold `app_opened`, a warm one on each return from `OnApplicationPause`, and `app_backgrounded` plus a flush.
+- `PushReceivedAsync(payload)` reports `push_received` and `PushOpenedAsync(payload, action)` reports `push_opened` then `app_opened {from: push}`, with the message, campaign and journey ids read from the notification data (an `IDictionary`, or one holding it). Also `SetPushSubscribedAsync(bool)` and `TrackPushOpenedAsync(payload)` (as in the other mobile SDKs), and the static `BivrothaBehaviour.SetPushSubscribed`, `PushReceived`, `PushOpened`.
 - A 429 `quota_exceeded` is never retried (OP-45): it is a `QuotaExceededException` (a `BivrothaException`, `Retryable` false) exposing `Meter`, `Scope`, `Limit`, `Used`, `ResetsAt` and `UpgradeUrl`. `FlushAsync` keeps the queue, logs one warning and sends nothing until `ResetsAt`. `rate_limited` is still retried.
 - `SessionTracker.SpaceEntered`, `SpaceLeft`, `ObjectInspected` and `TryOn` send the spatial events on surface `world`; `TrackAsync` takes a per-event `surface` (MK-87).
 - `BivrothaClient.EventIdFrom(namespace, ...parts)`: a deterministic event id (UUIDv5, EV-18) every SDK derives the same way, pinned by the shared `eventIdFrom` vectors.

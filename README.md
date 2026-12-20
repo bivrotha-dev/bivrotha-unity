@@ -79,6 +79,18 @@ await BivrothaBehaviour.Client!.GroupAsync("guild-7");     // later events carry
 await BivrothaBehaviour.Client!.RefreshConfigAsync();      // enabled: false stops all tracking
 ```
 
+Life-cycle events are automatic (`autoLifecycle` on the `BivrothaBehaviour`, default on): `app_installed` /
+`app_updated` (from `Application.version`, kept in storage once consent is granted), the cold `app_opened`, a
+warm one when the app returns from pause, and `app_backgrounded`. Turn it off to send them yourself. Push
+receipts take the notification data your push plugin hands over (a dictionary):
+
+```csharp
+await BivrothaBehaviour.PushReceived(data);   // push_received
+await BivrothaBehaviour.PushOpened(data);     // push_opened, then app_opened {from: push}
+```
+
+Both return false and send nothing for a notification Bivrotha did not send.
+
 Deep links are tracked automatically (`Application.deepLinkActivated` and a cold-start
 `Application.absoluteURL`) as `deep_link_opened` with `utm_*` attribution only.
 
