@@ -6,6 +6,8 @@ All notable changes to this SDK. Format: [Keep a Changelog](https://keepachangel
 
 ### Added
 
+- Flag rules: the `known` and `unknown` condition operators (MK-20) match like `exists` and `not_exists`; the shared vectors pin them.
+
 - Exposure epoch (AJ-83): `Flag.Epoch` (raised each time an experiment on the flag starts or resumes) is part of the exposure memory's key, so a new epoch sends each `$exposure` again.
 - `SizeEntry` and `SetSizesAsync(sizes)` write the `sizes` preference (PF-72, PF-P40): an entry per garment domain and sizing system; unset `System`, `Scale`, `Width` and `Length` are left out.
 - App life-cycle events (EV-48): `BivrothaOptions.AutoLifecycle` (default true; the `autoLifecycle` field on `BivrothaBehaviour`). `BivrothaBehaviour` sends `app_installed` on the first start of an install and `app_updated {previous_version, previous_build}` when `Application.version` changed (`TrackInstallOrUpdateAsync()`; the version is kept in storage once consent is granted), then the cold `app_opened`, a warm one on each return from `OnApplicationPause`, and `app_backgrounded` plus a flush.

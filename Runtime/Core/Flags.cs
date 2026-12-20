@@ -127,8 +127,8 @@ namespace Bivrotha.Unity
             }
             switch (c.Op)
             {
-                case "exists": return actual != null;
-                case "not_exists": return actual == null;
+                case "exists": case "known": return actual != null;
+                case "not_exists": case "unknown": return actual == null;
                 case "not_in": case "neq": return actual == null || !AnyIn(actual);
             }
             if (actual == null) return false;
