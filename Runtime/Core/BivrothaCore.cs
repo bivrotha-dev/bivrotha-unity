@@ -631,7 +631,7 @@ namespace Bivrotha.Unity
         static IDictionary? PushData(object? payload)
         {
             var queue = new List<object?> { payload };
-            for (var i = 0; i < queue.Count && i < 8; i++)
+            for (var i = 0; i < queue.Count && i < 64; i++) // each dictionary queues six slots, null or not: 8 stopped before content.data
             {
                 if (!(queue[i] is IDictionary d)) continue;
                 if (d.Contains("bivrotha_message_id") && d["bivrotha_message_id"] is string) return d;
