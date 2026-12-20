@@ -933,7 +933,8 @@ namespace Bivrotha.Unity
 
         static bool VisitorRefused(TransportAnswer a) =>
             (a.Status == 401 || a.Status == 403)
-            && BivrothaException.From("send", a.Status, a.Body, null).Code is "visitor_token_required" or "visitor_token_invalid";
+            && (BivrothaException.From("send", a.Status, a.Body, null).Code is var code
+                && (code == "visitor_token_required" || code == "visitor_token_invalid"));
 
         List<string> Load() =>
             (o.Storage.Get(QKey) ?? "").Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries).ToList();
