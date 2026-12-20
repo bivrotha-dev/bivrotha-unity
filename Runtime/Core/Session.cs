@@ -65,6 +65,46 @@ namespace Bivrotha.Unity
         public Task SceneLoaded(string scene, string mode) =>
             client.TrackAsync("scene_loaded", new Dictionary<string, object?> { ["scene"] = scene, ["mode"] = mode, ["session_id"] = SessionId });
 
+        /// <summary>The surface of the spatial events: a 3D or game client.</summary>
+        public string SpatialSurface = "world";
+
+        Task Spatial(string name, Dictionary<string, object?> attrs)
+        {
+            if (SessionId != null) attrs["session_id"] = SessionId;
+            return client.TrackAsync(name, attrs, null, SpatialSurface);
+        }
+
+        /// <summary>A person entered a space (a scene, a level, a store floor): <c>space_entered</c>. Send it once when the visit starts.</summary>
+        public Task SpaceEntered(string spaceId, string? spaceType = null)
+        {
+            var a = new Dictionary<string, object?> { ["space_id"] = spaceId };
+            if (spaceType != null) a["space_type"] = spaceType;
+            return Spatial("space_entered", a);
+        }
+
+        /// <summary>A person left a space: <c>space_left</c> with the seconds spent there (0 or more).</summary>
+        public Task SpaceLeft(string spaceId, double seconds) =>
+            Spatial("space_left", new Dictionary<string, object?> { ["space_id"] = spaceId, ["seconds"] = Math.Max(0, seconds) });
+
+        /// <summary>A person looked at, picked up or turned an item: <c>object_inspected</c>, one per item per visit with the total seconds. Looks of 3 seconds or more count as a view for recommendations.</summary>
+        public Task ObjectInspected(string itemId, double seconds, string? spaceId = null, double? distance = null)
+        {
+            var a = new Dictionary<string, object?> { ["item_id"] = itemId, ["seconds"] = Math.Max(0, seconds) };
+            if (spaceId != null) a["space_id"] = spaceId;
+            if (distance != null) a["distance"] = distance;
+            return Spatial("object_inspected", a);
+        }
+
+        /// <summary>A person tried an item on, or placed it in their own space (a fitting, an AR preview): <c>try_on</c>.</summary>
+        public Task TryOn(string itemId, string? spaceId = null, string? variant = null, double? seconds = null)
+        {
+            var a = new Dictionary<string, object?> { ["item_id"] = itemId };
+            if (spaceId != null) a["space_id"] = spaceId;
+            if (variant != null) a["variant"] = variant;
+            if (seconds != null) a["seconds"] = Math.Max(0, seconds.Value);
+            return Spatial("try_on", a);
+        }
+
         async Task Begin(bool cold)
         {
             SessionId = Uuid.V7(now());
