@@ -806,7 +806,7 @@ namespace Bivrotha.Unity
                 Subject = subject, Segments = segments ?? new List<string>(),
                 Traits = Copy(traits), Environment = flagEnv, Now = now,
             });
-            if (d.Exposure && exposed.Add($"{key}\0{d.Variant}\0{subject}"))
+            if (d.Exposure && exposed.Add($"{key}\0{d.Variant}\0{subject}\0{flag.Epoch}"))
                 await TrackAsync("$exposure", new Dictionary<string, object?>
                     { ["flag"] = key, ["variant"] = d.Variant }).ConfigureAwait(false);
             return d;
