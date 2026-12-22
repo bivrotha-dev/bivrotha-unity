@@ -1,6 +1,6 @@
 {
   "name": "com.bivrotha.sdk",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "displayName": "Bivrotha",
   "description": "Consent-first Bivrotha analytics client for Unity games: offline disk queue, batched sends, revoke purges.",
   "unity": "2021.3",
