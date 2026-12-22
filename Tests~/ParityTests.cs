@@ -45,7 +45,7 @@ public class ParityTests
     }
 
     static string Vectors([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
-        Path.Combine(Path.GetDirectoryName(here)!, "../../flags-v2-vectors.json");
+        Path.Combine(Path.GetDirectoryName(here)!, "../testdata/flags-v2-vectors.json");
 
     [Fact]
     public void FlagsMatchSharedVectors()
