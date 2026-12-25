@@ -40,7 +40,7 @@ namespace Bivrotha.Unity
         }
     }
 
-    /// <summary>IFetcher over UnityWebRequest GET (flags, remote config).</summary>
+    /// <summary>IFetcher over UnityWebRequest GET (remote config and reads).</summary>
     public sealed class UnityWebRequestFetcher : IHeaderFetcher
     {
         public Task<(int Status, string Body)> GetAsync(string url) => GetAsync(url, new Dictionary<string, string>());
@@ -220,7 +220,5 @@ namespace Bivrotha.Unity
             Client?.PushReceivedAsync(payload) ?? Task.FromResult(false);
         public static Task<bool> PushOpened(object? payload, string? action = null) =>
             Client?.PushOpenedAsync(payload, action) ?? Task.FromResult(false);
-        public static Task<string> Variant(string key, string fallback = "control") =>
-            Client?.VariantAsync(key, fallback: fallback) ?? Task.FromResult(fallback);
     }
 }

@@ -201,7 +201,7 @@ namespace Bivrotha.Unity
         public string Endpoint = "https://edge.bivrotha.com";
         public IStorage Storage = null!;
         public ITransport Transport = null!;
-        /// <summary>Needed for flags and remote config; without it both fail closed.</summary>
+        /// <summary>Needed for remote config and reads; without it they fail closed.</summary>
         public IFetcher? Fetcher;
         /// <summary>Needed for recommendations and preferences; without it they fail closed.</summary>
         public IRequester? Requester;
@@ -280,9 +280,6 @@ namespace Bivrotha.Unity
         DateTimeOffset retryNotBefore = DateTimeOffset.MinValue;
         string? screenName, groupId;
         bool killed, personalizationOn;
-        Dictionary<string, Flag>? flagDoc;
-        string? flagEnv;
-        readonly HashSet<string> exposed = new HashSet<string>();
         int? remoteSessionTimeout;
         string? sessionId;
         DateTimeOffset sessionAt;
@@ -332,7 +329,6 @@ namespace Bivrotha.Unity
                 o.Storage.Remove(BuildKey);
                 pendingVersion = null;
                 personalizationOn = false;
-                flagDoc = null;
                 // revoke notice carries no profile data and is never stored
                 try { await PostAsync(new List<string> { Make("consent.revoke", null) }).ConfigureAwait(false); } catch { }
             }
@@ -373,8 +369,6 @@ namespace Bivrotha.Unity
             if (cap > 0 && list.Count >= cap)
             {
                 anon = Uuid.V7(DateTimeOffset.UtcNow);
-                flagDoc = null;
-                exposed.Clear();
                 if (granted) o.Storage.Set(AKey, anon);
                 list = list.Skip(list.Count - cap + 1).ToList(); // forget the oldest: stays at the cap
             }
@@ -763,58 +757,13 @@ namespace Bivrotha.Unity
 
         public bool Personalization => personalizationOn;
 
-        /// <summary>Grants or withdraws the personalization purpose (flags).</summary>
+        /// <summary>Grants or withdraws the personalization purpose (recommendations, profile and preferences).</summary>
         public void SetPersonalization(bool on)
         {
             personalizationOn = on;
-            if (!on) flagDoc = null;
             if (Consent != ConsentStatus.Granted) return;
             if (on) o.Storage.Set(PzKey, "1"); else o.Storage.Remove(PzKey);
         }
-
-        public void RefreshFlags() => flagDoc = null;
-
-        /// <summary>
-        /// Flag decision for key, evaluated locally (ruleset v2). Bucketed by the account id once
-        /// identified. Fails closed to fallback without consent, personalization or a fetcher.
-        /// </summary>
-        public async Task<FlagDecision> DecisionAsync(string key, IList<string>? segments = null,
-            IDictionary<string, object?>? traits = null, string fallback = "control")
-        {
-            var miss = new FlagDecision(fallback, fallback, false);
-            if (Consent != ConsentStatus.Granted || !personalizationOn) return miss;
-            if (o.Fetcher == null) return miss;
-            var doc = flagDoc;
-            if (doc == null)
-            {
-                try
-                {
-                    var url = $"{endpoint}{Routes.Flags}?k={Uri.EscapeDataString(o.PropertyKey)}";
-                    var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
-                    if (status < 200 || status >= 300) return miss;
-                    var parsed = Flags.ParseDoc(body);
-                    flagEnv = parsed.Environment;
-                    doc = flagDoc = parsed.Flags;
-                }
-                catch { return miss; } // a flag read must never crash the game
-            }
-            if (!doc.TryGetValue(key, out var flag)) return miss;
-            var subject = accountId ?? anon;
-            var now = (o.Now?.Invoke() ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds();
-            var d = Flags.Evaluate(flag, new FlagContext
-            {
-                Subject = subject, Segments = segments ?? new List<string>(),
-                Traits = Copy(traits), Environment = flagEnv, Now = now,
-            });
-            if (d.Exposure && exposed.Add($"{key}\0{d.Variant}\0{subject}\0{flag.Epoch}"))
-                await TrackAsync("$exposure", new Dictionary<string, object?>
-                    { ["flag"] = key, ["variant"] = d.Variant }).ConfigureAwait(false);
-            return d;
-        }
-
-        public async Task<string> VariantAsync(string key, IList<string>? segments = null,
-            IDictionary<string, object?>? traits = null, string fallback = "control") =>
-            (await DecisionAsync(key, segments, traits, fallback).ConfigureAwait(false)).Variant;
 
         /// <summary>
         /// Fetches the property's remote SDK config. enabled: false is the kill switch: queued
@@ -839,8 +788,6 @@ namespace Bivrotha.Unity
         public void Reset()
         {
             groupId = null;
-            flagDoc = null;
-            exposed.Clear();
             accountId = null;
             sessionId = null;
             campaign = null;
@@ -1185,6 +1132,94 @@ namespace Bivrotha.Unity
                 }
             }
             sb.Append('"');
+        }
+    }
+
+    /// <summary>Minimal JSON reader (numbers as double).</summary>
+    public static class JsonReader
+    {
+        public static object? Parse(string src) { var i = 0; return Value(src, ref i); }
+
+        static void Ws(string s, ref int i) { while (i < s.Length && char.IsWhiteSpace(s[i])) i++; }
+
+        static string Str(string s, ref int i)
+        {
+            var sb = new StringBuilder();
+            i++;
+            while (s[i] != '"')
+            {
+                if (s[i] == '\\')
+                {
+                    i++;
+                    switch (s[i])
+                    {
+                        case 'n': sb.Append('\n'); break;
+                        case 't': sb.Append('\t'); break;
+                        case 'r': sb.Append('\r'); break;
+                        case 'b': sb.Append('\b'); break;
+                        case 'f': sb.Append('\f'); break;
+                        case 'u':
+                            var hex = s.Substring(i + 1, 4);
+                            sb.Append((char)int.Parse(hex, NumberStyles.HexNumber));
+                            i += 4;
+                            break;
+                        default: sb.Append(s[i]); break;
+                    }
+                }
+                else sb.Append(s[i]);
+                i++;
+            }
+            i++;
+            return sb.ToString();
+        }
+
+        static object? Value(string s, ref int i)
+        {
+            Ws(s, ref i);
+            switch (s[i])
+            {
+                case '{':
+                {
+                    i++;
+                    var m = new Dictionary<string, object?>();
+                    Ws(s, ref i);
+                    if (s[i] == '}') { i++; return m; }
+                    while (true)
+                    {
+                        Ws(s, ref i);
+                        var k = Str(s, ref i);
+                        Ws(s, ref i);
+                        i++; // ':'
+                        m[k] = Value(s, ref i);
+                        Ws(s, ref i);
+                        if (s[i++] == '}') return m;
+                    }
+                }
+                case '[':
+                {
+                    i++;
+                    var l = new List<object?>();
+                    Ws(s, ref i);
+                    if (s[i] == ']') { i++; return l; }
+                    while (true)
+                    {
+                        l.Add(Value(s, ref i));
+                        Ws(s, ref i);
+                        if (s[i++] == ']') return l;
+                    }
+                }
+                case '"': return Str(s, ref i);
+                default:
+                {
+                    var j = i;
+                    while (i < s.Length && ",}] \n\r\t".IndexOf(s[i]) < 0) i++;
+                    var t = s.Substring(j, i - j);
+                    if (t == "true") return true;
+                    if (t == "false") return false;
+                    if (t == "null") return null;
+                    return double.Parse(t, NumberStyles.Float, CultureInfo.InvariantCulture);
+                }
+            }
         }
     }
 }

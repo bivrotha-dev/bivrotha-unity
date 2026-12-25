@@ -68,13 +68,11 @@ reported twice is one event.
 Batches send the fields their events share once, in `defaults`, with one `sentAt` stamped when the
 batch is sent (the edge uses it to correct clock skew and keeps each `occurredAt`).
 
-## Screens, deep links, push and flags
+## Screens, deep links and push
 
 ```csharp
 await BivrothaBehaviour.Screen("Shop");                    // screen_view with `from`
 await BivrothaBehaviour.SetPushToken(token, "fcm");        // or "apns"; sent only after consent
-BivrothaBehaviour.Client!.SetPersonalization(true);       // flags need the personalization purpose
-var v = await BivrothaBehaviour.Variant("shop_layout");    // local evaluation, $exposure once
 await BivrothaBehaviour.Client!.GroupAsync("guild-7");     // later events carry $group_id
 await BivrothaBehaviour.Client!.RefreshConfigAsync();      // enabled: false stops all tracking
 ```
