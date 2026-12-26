@@ -943,7 +943,7 @@ namespace Bivrotha.Unity
                 ["eventId"] = Uuid.V7(now), ["eventName"] = name,
                 ["occurredAt"] = now.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'", CultureInfo.InvariantCulture),
                 ["subject"] = subject,
-                // the edge rejects events without a purpose; events only leave after analytics consent
+                // events only leave after analytics consent, so they name that purpose
                 ["purposes"] = new[] { "PURPOSE_ANALYTICS" },
                 // context is a closed proto message on the edge: unknown keys reject the whole event
                 ["context"] = context,

@@ -30,7 +30,7 @@ await BivrothaBehaviour.Identify("account-123");
 - `Denied` drops events.
 - `Granted` persists the queue under `Application.persistentDataPath/bivrotha` (it survives restarts) and POSTs batches to `/v1/batch?k=<key>`.
 - Revoking consent purges the queue and sends only a `consent.revoke` notice.
-- Every event carries `purposes: ["PURPOSE_ANALYTICS"]` and a UUIDv7 id, as the edge requires.
+- Every event carries `purposes: ["PURPOSE_ANALYTICS"]` and a UUIDv7 id. (`purposes` is optional on the wire; the SDK names it because it only sends after consent.)
 
 ## Sessions and scenes
 
