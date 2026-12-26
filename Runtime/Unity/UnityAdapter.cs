@@ -212,13 +212,5 @@ namespace Bivrotha.Unity
 
         public static Task Screen(string name, IDictionary<string, object?>? attrs = null) =>
             Client?.ScreenAsync(name, attrs) ?? Task.CompletedTask;
-        public static Task SetPushToken(string token, string provider) =>
-            Client?.SetPushTokenAsync(token, provider) ?? Task.CompletedTask;
-        public static Task SetPushSubscribed(bool subscribed) =>
-            Client?.SetPushSubscribedAsync(subscribed) ?? Task.CompletedTask;
-        public static Task<bool> PushReceived(object? payload) =>
-            Client?.PushReceivedAsync(payload) ?? Task.FromResult(false);
-        public static Task<bool> PushOpened(object? payload, string? action = null) =>
-            Client?.PushOpenedAsync(payload, action) ?? Task.FromResult(false);
     }
 }

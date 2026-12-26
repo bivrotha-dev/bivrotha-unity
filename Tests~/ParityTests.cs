@@ -45,7 +45,7 @@ public class ParityTests
     }
 
     [Fact]
-    public async Task ScreenDeepLinkPushGroupAlias()
+    public async Task ScreenDeepLinkGroupAlias()
     {
         var (c, e) = Make();
         await c.SetConsentAsync(ConsentStatus.Granted);
@@ -53,13 +53,11 @@ public class ParityTests
         await c.ScreenAsync("home");
         await c.ScreenAsync("cart");
         await c.OpenUrlAsync("myapp://x/y?utm_source=news&secret=1");
-        await c.SetPushTokenAsync("tok", "fcm");
         await c.AliasAsync("old");
         Assert.Contains("\"from\":\"home\"", e.Bodies[2]);
         Assert.Contains("\"utm_source\":\"news\"", e.Bodies[3]);
         Assert.DoesNotContain("secret", e.Bodies[3]);
-        Assert.Contains("\"$push_token\"", e.Bodies[4]);
-        Assert.Contains("\"previousId\":\"old\"", e.Bodies[5]);
+        Assert.Contains("\"previousId\":\"old\"", e.Bodies[4]);
         Assert.All(e.Bodies.Skip(1), b => Assert.Contains("\"$group_id\":\"g1\"", b));
     }
 

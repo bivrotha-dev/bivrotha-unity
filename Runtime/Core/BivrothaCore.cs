@@ -286,7 +286,6 @@ namespace Bivrotha.Unity
         string? networkType;
         Dictionary<string, object?>? campaign;
         (string Version, string Build)? pendingVersion;
-        (string Token, string Provider)? lastPush;
 
         public BivrothaClient(BivrothaOptions options)
         {
@@ -562,34 +561,6 @@ namespace Bivrotha.Unity
         }
 
         /// <summary>
-        /// Native in-app channel: unread journey messages, newest first. Sending already required the
-        /// journey's consent purpose, so reading needs only consent (a stable id). Empty before it.
-        /// </summary>
-        public async Task<List<Dictionary<string, object?>>> MessagesAsync(int? limit = null)
-        {
-            if (Consent != ConsentStatus.Granted || o.Fetcher == null) return new List<Dictionary<string, object?>>();
-            var url = $"{endpoint}{MsgPath()}?k={K}" + (limit.HasValue ? $"&limit={limit.Value}" : "");
-            var (status, body) = await GetWire(o.Fetcher, url).ConfigureAwait(false);
-            if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
-            var doc = JsonReader.Parse(body) as Dictionary<string, object?>;
-            return doc != null && doc.TryGetValue("messages", out var m) && m is List<object?> list
-                ? list.OfType<Dictionary<string, object?>>().ToList()
-                : new List<Dictionary<string, object?>>();
-        }
-
-        /// <summary>Marks messages read once shown or dismissed; returns how many changed.</summary>
-        public async Task<int> MarkReadAsync(IList<string> ids)
-        {
-            if (Consent != ConsentStatus.Granted || o.Requester == null || ids.Count == 0) return 0;
-            var body = Json.Write(new Dictionary<string, object?> { ["ids"] = ids.Take(100).ToList() });
-            var (status, res) = await SendWire(o.Requester, "POST", $"{endpoint}{MsgPath()}/read?k={K}", body)
-                .ConfigureAwait(false);
-            if (status < 200 || status >= 300) throw new InvalidOperationException($"messages: status {status}");
-            return JsonReader.Parse(res) is Dictionary<string, object?> d && d.TryGetValue("read", out var n) && n is double x
-                ? (int)x : 0;
-        }
-
-        string MsgPath() => Routes.Messages.Replace("{subject}", Uri.EscapeDataString(SubjectId));
 
         static Dictionary<string, object?> Copy(IDictionary<string, object?>? d) =>
             d != null ? new Dictionary<string, object?>(d) : new Dictionary<string, object?>();
@@ -602,80 +573,6 @@ namespace Bivrotha.Unity
             if (screenName != null) a["from"] = screenName;
             screenName = name;
             return TrackAsync("screen_view", a);
-        }
-
-        /// <summary>Records the push token (provider: apns, fcm, ...) after consent.</summary>
-        public Task SetPushTokenAsync(string token, string provider)
-        {
-            lastPush = (token, provider);
-            return TrackAsync("$push_token",
-                new Dictionary<string, object?> { ["provider"] = provider, ["token"] = token });
-        }
-
-        /// <summary>Switches the token last given to SetPushTokenAsync off (false) or on (true); the token is kept. Nothing is sent before a token was registered.</summary>
-        public Task SetPushSubscribedAsync(bool subscribed)
-        {
-            if (lastPush == null) return Task.CompletedTask;
-            var last = lastPush.Value;
-            return TrackAsync("$push_token", new Dictionary<string, object?>
-                { ["provider"] = last.Provider, ["token"] = last.Token, ["subscribed"] = subscribed });
-        }
-
-        /// <summary>The notification's data in the shapes push libraries hand over: the first dictionary that holds bivrotha_message_id.</summary>
-        static IDictionary? PushData(object? payload)
-        {
-            var queue = new List<object?> { payload };
-            for (var i = 0; i < queue.Count && i < 64; i++) // each dictionary queues six slots, null or not: 8 stopped before content.data
-            {
-                if (!(queue[i] is IDictionary d)) continue;
-                if (d.Contains("bivrotha_message_id") && d["bivrotha_message_id"] is string) return d;
-                foreach (var k in new[] { "data", "userInfo", "response", "notification", "request", "content" })
-                    queue.Add(d.Contains(k) ? d[k] : null);
-            }
-            return null;
-        }
-
-        static Dictionary<string, object?> PushAttrs(IDictionary d)
-        {
-            var a = new Dictionary<string, object?> { ["message_id"] = d["bivrotha_message_id"] };
-            foreach (var k in new[] { "campaign_id", "journey_id" })
-                if (d.Contains(k) && d[k] is string v && v.Length > 0) a[k] = v;
-            return a;
-        }
-
-        /// <summary>Reports push_opened with the message and journey ids and the step, from the notification's data. False, sending nothing, for a notification Bivrotha did not send.</summary>
-        public async Task<bool> TrackPushOpenedAsync(object? payload)
-        {
-            var d = PushData(payload);
-            if (d == null) return false;
-            var a = PushAttrs(d);
-            a.Remove("campaign_id");
-            if (d.Contains("step") && d["step"] is string st && st.Length > 0) a["step"] = st;
-            await TrackAsync("push_opened", a).ConfigureAwait(false);
-            return true;
-        }
-
-        /// <summary>Reports that a notification reached the device: push_received with the message, campaign and journey ids (channel: push). False, sending nothing, for a notification Bivrotha did not send.</summary>
-        public async Task<bool> PushReceivedAsync(object? payload)
-        {
-            var d = PushData(payload);
-            if (d == null) return false;
-            var a = PushAttrs(d);
-            a["channel"] = "push";
-            await TrackAsync("push_received", a).ConfigureAwait(false);
-            return true;
-        }
-
-        /// <summary>Reports that the person opened the app from a notification: push_opened with the ids (and action when a button was pressed), then app_opened with from: push. False, sending nothing, for a notification Bivrotha did not send.</summary>
-        public async Task<bool> PushOpenedAsync(object? payload, string? action = null)
-        {
-            var d = PushData(payload);
-            if (d == null) return false;
-            var a = PushAttrs(d);
-            if (!string.IsNullOrEmpty(action)) a["action"] = action;
-            await TrackAsync("push_opened", a).ConfigureAwait(false);
-            await TrackAsync("app_opened", new Dictionary<string, object?> { ["from"] = "push" }).ConfigureAwait(false);
-            return true;
         }
 
         /// <summary>

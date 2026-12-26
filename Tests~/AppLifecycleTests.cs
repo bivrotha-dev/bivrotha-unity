@@ -8,8 +8,8 @@ using System.Threading.Tasks;
 using Bivrotha.Unity;
 using Xunit;
 
-// EV-48: install and update detection, the life-cycle events and the push receipts, driven by the
-// `appLifecycle` and `pushReceipts` sections of sdk/conformance.d/ev-p17.json.
+// EV-48: install and update detection and the life-cycle events, driven by the
+// `appLifecycle` section of sdk/conformance.d/ev-p17.json.
 public class AppLifecycleTests
 {
     // The merged sdk/conformance.json (conformance.d/ev-p17.json is merged into it); testdata/ in a mirror.
@@ -23,12 +23,10 @@ public class AppLifecycleTests
     static JsonElement Section(string name) => JsonDocument.Parse(File.ReadAllText(Fixture())).RootElement.GetProperty(name).GetProperty("cases");
 
     public static IEnumerable<object[]> LifeNames() => Section("appLifecycle").EnumerateArray().Select(c => new object[] { c.GetProperty("name").GetString()! });
-    public static IEnumerable<object[]> PushNames() => Section("pushReceipts").EnumerateArray().Select(c => new object[] { c.GetProperty("name").GetString()! });
 
     static readonly HashSet<string> Kept = new()
     {
         "cold", "from", "previous_version", "previous_build", "link", "utm_source", "utm_medium",
-        "message_id", "campaign_id", "journey_id", "channel", "action",
     };
 
     sealed class Mem : IStorage
@@ -128,23 +126,5 @@ public class AppLifecycleTests
         Assert.Null(await cl.TrackInstallOrUpdateAsync());
         await cl.FlushAsync();
         Assert.Empty(e.Events);
-    }
-
-    [Theory]
-    [MemberData(nameof(PushNames))]
-    public async Task PushReceiptsConformance(string name)
-    {
-        var c = Section("pushReceipts").EnumerateArray().First(x => x.GetProperty("name").GetString() == name);
-        var e = new Edge();
-        var cl = Make(new Mem(), e);
-        if (c.GetProperty("consent").GetString() == "granted") await cl.SetConsentAsync(ConsentStatus.Granted);
-        foreach (var step in c.GetProperty("steps").EnumerateArray())
-        {
-            var payload = JsonReader.Parse(step.GetProperty("payload").GetRawText());
-            if (step.GetProperty("do").GetString() == "pushReceived") await cl.PushReceivedAsync(payload);
-            else await cl.PushOpenedAsync(payload, step.TryGetProperty("action", out var a) ? a.GetString() : null);
-        }
-        await cl.FlushAsync();
-        Assert.True(JsonNode.DeepEquals(JsonNode.Parse(c.GetProperty("expect").GetProperty("events").GetRawText()), e.Shape()), name);
     }
 }

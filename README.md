@@ -68,26 +68,17 @@ reported twice is one event.
 Batches send the fields their events share once, in `defaults`, with one `sentAt` stamped when the
 batch is sent (the edge uses it to correct clock skew and keeps each `occurredAt`).
 
-## Screens, deep links and push
+## Screens and deep links
 
 ```csharp
 await BivrothaBehaviour.Screen("Shop");                    // screen_view with `from`
-await BivrothaBehaviour.SetPushToken(token, "fcm");        // or "apns"; sent only after consent
 await BivrothaBehaviour.Client!.GroupAsync("guild-7");     // later events carry $group_id
 await BivrothaBehaviour.Client!.RefreshConfigAsync();      // enabled: false stops all tracking
 ```
 
 Life-cycle events are automatic (`autoLifecycle` on the `BivrothaBehaviour`, default on): `app_installed` /
 `app_updated` (from `Application.version`, kept in storage once consent is granted), the cold `app_opened`, a
-warm one when the app returns from pause, and `app_backgrounded`. Turn it off to send them yourself. Push
-receipts take the notification data your push plugin hands over (a dictionary):
-
-```csharp
-await BivrothaBehaviour.PushReceived(data);   // push_received
-await BivrothaBehaviour.PushOpened(data);     // push_opened, then app_opened {from: push}
-```
-
-Both return false and send nothing for a notification Bivrotha did not send.
+warm one when the app returns from pause, and `app_backgrounded`. Turn it off to send them yourself.
 
 Deep links are tracked automatically (`Application.deepLinkActivated` and a cold-start
 `Application.absoluteURL`) as `deep_link_opened` with `utm_*` attribution only.
@@ -114,7 +105,6 @@ required-reason APIs. On older Unity versions merge it into your app's manifest 
 | `RecommendationsAsync(body)`, `RecommendAsync(candidateIds)` | `POST /v1/recommend` | needs `Requester` (`UnityWebRequestRequester`) |
 | `ProfileAsync(include, keys, explain)` | `GET /v1/profiles/{subject}` | null without personalization consent |
 | `Get/Set/ClearPreferencesAsync` | `/v1/profiles/{subject}/preferences` | analytics consent is enough |
-| `MessagesAsync(limit)`, `MarkReadAsync(ids)` | `/v1/profiles/{subject}/messages[/read]` | in-app journey messages; analytics consent is enough |
 | `MaxAccountsPerDevice` (default 3) | | an account past the cap gets a fresh anonymous id |
 | `AppId` (default `Application.identifier`) | | sent as `X-Bivrotha-App` on every request; a public source that lists app ids accepts the app |
 
