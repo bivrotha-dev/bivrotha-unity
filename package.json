@@ -5,9 +5,16 @@
   "description": "Consent-first Bivrotha analytics client for Unity games: offline disk queue, batched sends, revoke purges.",
   "unity": "2021.3",
   "license": "Apache-2.0",
-  "author": { "name": "Bivrotha", "url": "https://bivrotha.com" },
+  "author": {
+    "name": "Bivrotha",
+    "url": "https://bivrotha.com"
+  },
   "documentationUrl": "https://bivrotha.com/docs",
   "samples": [
-    { "displayName": "Basic", "description": "Consent prompt and event tracking.", "path": "Samples~/Basic" }
+    {
+      "displayName": "Basic",
+      "description": "Consent prompt and event tracking.",
+      "path": "Samples~/Basic"
+    }
   ]
 }
