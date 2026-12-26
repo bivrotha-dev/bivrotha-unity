@@ -1,5 +1,7 @@
 # Bivrotha Unity SDK
 
+> **Status: maintained, not developed.** It keeps working and gets fixes; no new features are planned.
+
 Consent-first Bivrotha client for Unity games: offline disk queue, batched sends, revoke purges. Unity 2021.3+. The core (`Runtime/Core`) is plain C# with no UnityEngine dependency.
 
 ## Install
